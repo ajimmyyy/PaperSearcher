@@ -38,7 +38,7 @@ with st.sidebar:
     st.divider()
 
     st.header("Model Settings")
-    llm_model_name = st.text_input("LLM Model", value="gemma3:12b")
+    llm_model_name = st.text_input("LLM Model", value="gemma3:4b")
     embed_model_name = st.text_input("Embedding Model", value="qwen3-embedding:0.6b")
     st.divider()
     score_threshold = st.slider("Relevance Threshold", 0.0, 1.0, 0.5)
@@ -95,7 +95,7 @@ if start_btn and st.session_state.title_list:
         total_papers = len(st.session_state.title_list)
         
         for i, title in enumerate(st.session_state.title_list):
-            is_match = searcher.check_relevance(title, query_input, False)
+            is_match = searcher.check_relevance(title, query_input, False, title)
             
             if is_match:
                 st.write(f"✅ Keep: {title}")
@@ -113,25 +113,25 @@ if start_btn and st.session_state.title_list:
         final_results = []
         
         for title in level1_candidates:
-            st.write(f"Querying arXiv: {title}...")
+            st.write(f"Querying: {title}...")
             
-            paper = searcher.get_arxiv_data(title)
+            paper = searcher.fetch_paper(title)
             
             if paper:
-                if searcher.check_relevance(paper.summary, query_input, True):
-                    score = searcher.get_embedding_score(paper.summary, query_input)
+                if searcher.check_relevance(paper["summary"], query_input, True, title):
+                    score = searcher.get_embedding_score(paper["summary"], query_input)
                     
                     final_results.append({
-                        "title": paper.title,
-                        "url": paper.entry_id,
-                        "abstract": paper.summary,
+                        "title": paper["title"],
+                        "url": paper["url"],
+                        "abstract": paper["summary"],
                         "score": score
                     })
                     st.write(f"**Match!** (Relevance: {score:.2f})")
                 else:
                     st.write(f"Abstract mismatch, filtered.")
             else:
-                st.warning(f"arXiv data not found.")
+                st.warning(f"arXiv, CVF data not found.")
             
             time.sleep(0.5)
 
