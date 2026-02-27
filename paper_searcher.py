@@ -1,27 +1,13 @@
 import re
-import arxiv
 import numpy as np
-import requests
-import difflib
 import logging
-import time
-import json
-import os
-from typing import List, Dict, Optional
-
 from langchain_ollama import ChatOllama, OllamaEmbeddings
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.output_parsers import StrOutputParser
-from langchain_core.documents import Document
 
-import arxiv
-import numpy as np
-from langchain_ollama import ChatOllama, OllamaEmbeddings
-from langchain_core.prompts import ChatPromptTemplate
-from langchain_core.output_parsers import StrOutputParser
 
 class LocalPaperSearcher:
-    def __init__(self, llm_model_name: str, embed_model_name: str, cache_file: str = "cache/paper_cache.json"):
+    def __init__(self, llm_model_name: str, embed_model_name: str):
         logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
         self.logger = logging.getLogger(__name__)
         
@@ -30,10 +16,6 @@ class LocalPaperSearcher:
         self.llm = ChatOllama(model=llm_model_name, temperature=0)
         self.embeddings = OllamaEmbeddings(model=embed_model_name)
 
-        self.cache_file = cache_file
-        self.cache = self._load_cache()
-        self.logger.info(f"Loaded {len(self.cache)} items from cache.")
-        
         system_prompt = """
         You are a strict research paper filter assistant.
         Your job is to evaluate if a text matches the user's search query logic.
@@ -69,22 +51,6 @@ class LocalPaperSearcher:
         
         self.filter_chain = prompt | self.llm | StrOutputParser()
 
-    def _load_cache(self) -> dict:
-        if os.path.exists(self.cache_file):
-            try:
-                with open(self.cache_file, 'r', encoding='utf-8') as f:
-                    return json.load(f)
-            except Exception as e:
-                self.logger.error(f"Failed to load cache: {e}")
-        return {}
-
-    def _save_cache(self):
-        try:
-            with open(self.cache_file, 'w', encoding='utf-8') as f:
-                json.dump(self.cache, f, ensure_ascii=False, indent=4)
-        except Exception as e:
-            self.logger.error(f"Failed to save cache: {e}")
-
     def _apply_strict_filter(self, text: str, query: str) -> bool:
         text_lower = text.lower()
         
@@ -100,15 +66,6 @@ class LocalPaperSearcher:
                 return False
                 
         return True
-
-    def _calculate_similarity(self, title1: str, title2: str) -> float:
-        if not title1 or not title2:
-            return 0.0
-        
-        t1_norm = re.sub(r'[^a-z0-9]', '', title1.lower())
-        t2_norm = re.sub(r'[^a-z0-9]', '', title2.lower())
-        
-        return difflib.SequenceMatcher(None, t1_norm, t2_norm).ratio()
 
     def check_relevance(self, text: str, query: str, hard_filter: bool, paper_title: str = "Unknown Paper") -> bool:
         if not text: return False
@@ -138,54 +95,3 @@ class LocalPaperSearcher:
         except Exception as e:
             print(f"Error in Embedding: {e}")
             return 0.0
-
-    def get_arxiv_data(self, title: str):
-        client = arxiv.Client(page_size=1, delay_seconds=3.0, num_retries=3)
-        search = arxiv.Search(
-            query=f'all:{title}',
-            max_results=3,
-            sort_by=arxiv.SortCriterion.Relevance
-        )
-
-        try:
-            results = list(client.results(search))
-        except Exception as e:
-            self.logger.error(f"arXiv API error: {e}")
-            return None
-        
-        if not results:
-            return None
-        
-        result = max(results, key=lambda r: self._calculate_similarity(r.title, title))
-
-        return result
-
-    def get_cvf_data(self, title: str) -> Optional[Dict]:  
-        return None
-    
-    def fetch_paper(self, title: str) -> Optional[Dict]:
-        cache_key = title.strip().lower()
-
-        if cache_key in self.cache:
-            self.logger.info(f"[Cache] '{title}' found in cache.")
-            return self.cache[cache_key]
-
-        self.logger.info(f"[Cache] Fetching '{title}' from APIs...")
-
-        result_dict = None
-
-        arxiv_result = self.get_arxiv_data(title)
-        
-        if arxiv_result:
-            result_dict = {
-                "source": "arxiv",
-                "title": arxiv_result.title,
-                "summary": arxiv_result.summary,
-                "url": arxiv_result.entry_id
-            }
-            
-        if result_dict:
-            self.cache[cache_key] = result_dict
-            self._save_cache()
-            
-        return result_dict
