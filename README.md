@@ -4,6 +4,12 @@ Ollama-driven local paper searcher.
 
 ## Quick Start
 
+Run the Streamlit app:
+
+```powershell
+.venv\Scripts\python.exe -m streamlit run app\streamlit_app.py
+```
+
 ```python
 from papersearcher import PaperSearcher, SearchRequest, SourceConfig
 
