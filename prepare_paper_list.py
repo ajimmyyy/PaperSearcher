@@ -3,8 +3,6 @@ import requests
 from bs4 import BeautifulSoup
 import json
 import time
-import re
-import arxiv
 
 def get_paper_list(conference, year):
     conf_upper = conference.upper()
@@ -12,20 +10,26 @@ def get_paper_list(conference, year):
     os.makedirs("cache", exist_ok=True)
 
     papers_data = []
-    
+    base_url = "https://openaccess.thecvf.com"
+
     if os.path.exists(filename):
-        print("loading cache...")
+        print("Loading cache...")
         with open(filename, "r", encoding="utf-8") as f:
             papers_data = json.load(f)
     else:
         print(f"OpenAccess fetch {conf_upper} {year} paper list...")
-        url = f"https://openaccess.thecvf.com/{conf_upper}{year}?day=all"
+        url = f"{base_url}/{conf_upper}{year}?day=all"
         response = requests.get(url)
         soup = BeautifulSoup(response.text, 'lxml')
         
         dts = soup.find_all('dt', class_='ptitle')
         for dt in dts:
-            title = dt.find('a').text.strip()
+            a_tag = dt.find('a')
+            title = a_tag.text.strip()
+
+            page_href = a_tag.get('href', '')
+            page_url = f"{base_url}/{page_href.lstrip('/')}" if page_href else ""
+            
             dds = dt.find_next_siblings('dd', limit=2)
             
             arxiv_url = ""
@@ -34,47 +38,38 @@ def get_paper_list(conference, year):
                 if arxiv_tag:
                     arxiv_url = arxiv_tag.get('href', '')
 
-            papers_data.append({"title": title, "arxiv_url": arxiv_url, "abstract": ""})
+            papers_data.append({
+                "title": title, 
+                "page_url": page_url, 
+                "arxiv_url": arxiv_url, 
+                "abstract": ""
+            })
 
         with open(filename, "w", encoding="utf-8") as f:
             json.dump(papers_data, f, ensure_ascii=False, indent=4)
 
-    missing_map = {}
-    for paper in papers_data:
-        if paper.get("arxiv_url") and not paper.get("abstract"):
-            match = re.search(r'(\d{4}\.\d{4,5})', paper["arxiv_url"])
-            if match:
-                aid = match.group(1)
-                missing_map[aid] = paper
+    papers_to_fetch = [p for p in papers_data if not p.get("abstract") and p.get("page_url")]
 
-    arxiv_ids_to_fetch = list(missing_map.keys())
-
-    if not arxiv_ids_to_fetch:
+    if not papers_to_fetch:
         return papers_data, f"Done! Processed {len(papers_data)} papers."
     
-    print(f"{len(arxiv_ids_to_fetch)} need to fetch abstract")
+    print(f"{len(papers_to_fetch)} papers need to fetch abstract from HTML...")
 
-    client = arxiv.Client()
-    batch_size = 50
-    
     try:
-        for i in range(0, len(arxiv_ids_to_fetch), batch_size):
-            batch = arxiv_ids_to_fetch[i : i + batch_size]
+        for i, paper in enumerate(papers_to_fetch):
+            if i > 0 and i % 50 == 0:
+                print(f"Fetched {i} abstracts... saving progress.")
+                with open(filename, "w", encoding="utf-8") as f:
+                    json.dump(papers_data, f, ensure_ascii=False, indent=4)
 
-            print(f"arXiv API No.{i//batch_size + 1} batch ...")
+            res = requests.get(paper["page_url"], timeout=10)
+            page_soup = BeautifulSoup(res.text, 'lxml')
+
+            abstract_div = page_soup.find('div', id='abstract')
+            if abstract_div:
+                paper["abstract"] = abstract_div.text.strip()
             
-            search = arxiv.Search(id_list=batch)
-            results = client.results(search)
-
-            for r in results:
-                raw_id = r.get_short_id().split('v')[0]
-                if raw_id in missing_map:
-                    missing_map[raw_id]["abstract"] = r.summary.strip()
-
-            with open(filename, "w", encoding="utf-8") as f:
-                json.dump(papers_data, f, ensure_ascii=False, indent=4)
-                
-            time.sleep(2)
+            time.sleep(1)
 
         msg = f"Done! Processed {len(papers_data)} papers."
         
@@ -82,6 +77,7 @@ def get_paper_list(conference, year):
         msg = f"\n[Error] {e}"
         print(msg)
 
+    finally:
         with open(filename, "w", encoding="utf-8") as f:
             json.dump(papers_data, f, ensure_ascii=False, indent=4)
 

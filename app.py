@@ -24,8 +24,8 @@ def get_searcher(llm_name, embed_name):
 
 with st.sidebar:
     st.header("Paper Source")
-    conf_choice = st.selectbox("Conference", ["CVPR", "ICCV", "WACV"])
-    year_choice = st.selectbox("Year", ["2025", "2024", "2023", "2022", "2021"])
+    conf_choice = st.selectbox("Conference", ["CVPR", "ICCV", "WACV", "NIPS", "ICML", "IROS"])
+    year_choice = st.selectbox("Year", ["2026", "2025", "2024", "2023", "2022", "2021"])
 
     if st.button("Load Paper List", type="primary", use_container_width=True):
         with st.spinner(f"fetching {conf_choice} {year_choice} papers..."):
@@ -37,7 +37,7 @@ with st.sidebar:
 
     st.header("Model Settings")
     llm_model_name = st.text_input("LLM Model", value="gemma3:4b")
-    embed_model_name = st.text_input("Embedding Model", value="qwen3-embedding:0.6b")
+    embed_model_name = st.text_input("Embedding Model", value="qwen3-embedding:8b-q4_K_M")
     st.divider()
     score_threshold = st.slider("Relevance Threshold", 0.0, 1.0, 0.5)
 
@@ -71,6 +71,8 @@ with col1:
 with col2:
     st.subheader("Filter Logic")
     query_input = st.text_input("Enter Logic Keywords", value="[Transformer, LLM] +RAG -Image -Reinforcement")
+
+    exclude_no_abstract = st.checkbox("Hide papers without abstract in results", value=False)
     
     with st.expander("Syntax Guide"):
         st.markdown("""
@@ -139,7 +141,10 @@ if start_btn and st.session_state.paper_list:
 if st.session_state.results:
     st.divider()
 
-    filtered_results = [r for r in st.session_state.results if r['score'] >= score_threshold]
+    filtered_results = [
+        r for r in st.session_state.results 
+        if r['score'] >= score_threshold and not (exclude_no_abstract and not r['has_abstract'])
+    ]
     filtered_results.sort(key=lambda x: x['score'], reverse=True)
 
     st.subheader(f"Final Results ({len(filtered_results)} Papers)")
