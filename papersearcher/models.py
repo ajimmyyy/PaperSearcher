@@ -12,6 +12,10 @@ class SourceConfig:
     docs_dir: str = "plugins/docs"
     include_note_text: bool = False
     max_files: int | None = None
+    cache_dir: str = "data/cache"
+    use_jsonl_cache: bool = True
+    rebuild_cache: bool = False
+    num_workers: int = 8
 
 
 @dataclass(slots=True)

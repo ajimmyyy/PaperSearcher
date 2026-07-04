@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict
+import json
 from pathlib import Path
 import re
+import time
 
 from papersearcher.models import CorpusStats, PaperRecord, SourceConfig
 
@@ -22,40 +26,105 @@ class MarkdownPaperSource:
         if not self.docs_dir.exists():
             raise FileNotFoundError(f"Docs directory not found: {self.docs_dir}")
 
-        papers: list[PaperRecord] = []
-        conferences: set[str] = set()
-        areas: set[str] = set()
+        cache_path = self._cache_path()
+        if self.config.use_jsonl_cache and not self.config.rebuild_cache:
+            cached = self._try_load_cache(cache_path)
+            if cached is not None:
+                return cached
 
+        md_files = self._paper_markdown_files()
+        papers = self._load_markdown_files(md_files)
+        stats = self._stats(papers, source=str(self.docs_dir))
+
+        if self.config.use_jsonl_cache:
+            self._write_cache(cache_path, papers)
+
+        return papers, stats
+
+    def _paper_markdown_files(self) -> list[Path]:
+        paths = []
         for path in sorted(self.docs_dir.rglob("*.md")):
-            if self.config.max_files and len(papers) >= self.config.max_files:
-                break
             if path.name.lower() == "index.md" or path.name.lower() == "search.md":
                 continue
             rel = path.relative_to(self.docs_dir)
             if len(rel.parts) < 3:
                 continue
+            paths.append(path)
+            if self.config.max_files and len(paths) >= self.config.max_files:
+                break
+        return paths
 
-            try:
-                content = path.read_text(encoding="utf-8")
-            except UnicodeDecodeError:
-                content = path.read_text(encoding="utf-8", errors="replace")
+    def _load_markdown_files(self, paths: list[Path]) -> list[PaperRecord]:
+        if self.config.num_workers <= 1:
+            records = [self._parse_file(path) for path in paths]
+        else:
+            with ThreadPoolExecutor(max_workers=self.config.num_workers) as executor:
+                records = list(executor.map(self._parse_file, paths))
+        return [record for record in records if record and record.title]
 
-            record = self._parse_record(path, rel, content)
-            if not record.title:
-                continue
-            papers.append(record)
-            if record.conference:
-                conferences.add(record.conference)
-            if record.area:
-                areas.add(record.area)
+    def _parse_file(self, path: Path) -> PaperRecord | None:
+        rel = path.relative_to(self.docs_dir)
 
-        stats = CorpusStats(
+        try:
+            content = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            content = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+
+        return self._parse_record(path, rel, content)
+
+    def _stats(self, papers: list[PaperRecord], source: str) -> CorpusStats:
+        conferences = {paper.conference for paper in papers if paper.conference}
+        areas = {paper.area for paper in papers if paper.area}
+        return CorpusStats(
             total_papers=len(papers),
-            source=str(self.docs_dir),
+            source=source,
             conferences=sorted(conferences),
             areas=sorted(areas),
         )
-        return papers, stats
+
+    def _cache_path(self) -> Path:
+        suffix = "full" if self.config.include_note_text else "meta"
+        limit = self.config.max_files if self.config.max_files else "all"
+        docs_key = re.sub(r"[^A-Za-z0-9_.-]+", "_", self.docs_dir.as_posix()).strip("_")
+        return Path(self.config.cache_dir) / f"papers_{docs_key}_{suffix}_{limit}.jsonl"
+
+    def _try_load_cache(
+        self,
+        cache_path: Path,
+    ) -> tuple[list[PaperRecord], CorpusStats] | None:
+        if not cache_path.exists() or not self._cache_is_fresh(cache_path):
+            return None
+        papers: list[PaperRecord] = []
+        try:
+            with cache_path.open("r", encoding="utf-8") as fh:
+                for line in fh:
+                    if not line.strip():
+                        continue
+                    papers.append(PaperRecord(**json.loads(line)))
+        except (OSError, TypeError, json.JSONDecodeError):
+            return None
+        return papers, self._stats(papers, source=f"{self.docs_dir} (jsonl cache)")
+
+    def _cache_is_fresh(self, cache_path: Path) -> bool:
+        cache_mtime = cache_path.stat().st_mtime
+        try:
+            for path in self._paper_markdown_files():
+                if path.stat().st_mtime > cache_mtime:
+                    return False
+        except OSError:
+            return False
+        return True
+
+    def _write_cache(self, cache_path: Path, papers: list[PaperRecord]) -> None:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = cache_path.with_suffix(cache_path.suffix + f".{int(time.time())}.tmp")
+        with tmp_path.open("w", encoding="utf-8") as fh:
+            for paper in papers:
+                fh.write(json.dumps(asdict(paper), ensure_ascii=False, separators=(",", ":")))
+                fh.write("\n")
+        tmp_path.replace(cache_path)
 
     def _parse_record(self, path: Path, rel: Path, content: str) -> PaperRecord:
         meta, body = _split_frontmatter(content)

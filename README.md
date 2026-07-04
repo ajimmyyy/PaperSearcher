@@ -67,6 +67,19 @@ Embedding modes:
 - `compact`: embed one short string per paper: title, keywords, area, and abstract/TL;DR.
 - `field-aware`: embed title, keywords, abstract/TL;DR, and optional note text separately, then blend weighted similarities.
 
+Corpus loading is optimized with a JSONL cache and multi-threaded Markdown parsing:
+
+```python
+SourceConfig(
+    docs_dir="plugins/docs",
+    use_jsonl_cache=True,
+    rebuild_cache=False,
+    num_workers=8,
+)
+```
+
+The generated cache lives under `data/cache/` and is ignored by git.
+
 ## Docs
 
 - [Architecture](docs/architecture.md)

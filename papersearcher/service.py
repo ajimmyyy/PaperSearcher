@@ -9,6 +9,7 @@ from .defaults import DEFAULT_EMBED_MODEL, DEFAULT_LLM_MODEL, DEFAULT_RERANKER_M
 from .index_store import IndexStore, OllamaEmbeddingProvider
 from .models import (
     CorpusStats,
+    PaperRecord,
     SearchRequest,
     SearchResponse,
     SearchResult,
@@ -53,6 +54,11 @@ class PaperSearcher:
         self.index.load(papers)
         self.stats = stats
         return stats
+
+    def load_records(self, papers: list[PaperRecord], stats: CorpusStats) -> None:
+        """Load an already parsed corpus into this searcher."""
+        self.index.load(papers)
+        self.stats = stats
 
     def search(self, request: SearchRequest) -> SearchResponse:
         """Run a complete search request."""
