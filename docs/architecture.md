@@ -1,0 +1,467 @@
+# Ollama Paper Searcher Architecture
+
+## 目標
+
+建立一個由 Ollama 驅動的本地論文搜尋器。使用者用自然語言描述研究需求，系統將需求轉換成可執行的搜尋條件，從本地或外部論文資料來源中找出候選論文，再由 Ollama 進行語意篩選、排序與理由生成。
+
+系統主體分為兩個部分：
+
+- `app`: 使用者介面與互動流程。
+- `papersearcher`: 論文資料讀取、索引、檢索、Ollama 推理與排序核心。
+
+## 使用場景
+
+### 1. 研究者尋找特定方向論文
+
+使用者輸入：
+
+```text
+我想找使用 RAG 或 retrieval-augmented generation 改善 long-context LLM reasoning 的論文，
+希望是 ACL、ICLR、NeurIPS 近兩年的工作，不要純 benchmark。
+```
+
+系統行為：
+
+1. App 收集需求、年份、會議、數量上限、是否需要 abstract。
+2. PaperSearcher 將需求解析成 structured intent。
+3. Retriever 先用 metadata、keyword、embedding 找出候選論文。
+4. Ollama reranker 判斷每篇論文是否符合需求。
+5. App 顯示排序結果、符合理由、排除理由與 paper link。
+
+### 2. 使用者用硬條件縮小搜尋
+
+使用者輸入：
+
+```text
++multimodal +reasoning -robotics -medical
+```
+
+系統行為：
+
+1. Query parser 保留 `+` must-have 與 `-` must-not 條件。
+2. Hard filter 先排除不可能符合的論文。
+3. Ollama 只處理通過初篩的候選，降低延遲。
+4. 結果依 embedding score 與 LLM relevance score 混合排序。
+
+### 3. 使用者不知道精確關鍵字
+
+使用者輸入：
+
+```text
+我想找讓 VLM 更會看圖表、文件、UI 的方法，尤其是會用工具或多步推理的。
+```
+
+系統行為：
+
+1. Intent extractor 擴展相關概念：chart reasoning、document VQA、GUI agent、tool use、multi-step reasoning。
+2. Retriever 用擴展查詢產生候選。
+3. Ollama 對候選進行保守判斷。
+4. 結果標示命中的概念群，而不是只顯示 keyword match。
+
+### 4. 快速瀏覽會議中的相關論文
+
+使用者選擇 `CVPR2026`，輸入：
+
+```text
+找和 token pruning、efficient VLM inference、visual token sparsification 有關的論文。
+```
+
+系統行為：
+
+1. Data source 限制在指定會議資料夾。
+2. 使用 title、keywords、area、abstract/note 摘要進行召回。
+3. Ollama 對 top-K 候選做精篩。
+4. App 提供 conference、area、score、reason、link 與原始摘要。
+
+## 高階架構
+
+```text
+User
+  |
+  v
+App
+  |-- query input
+  |-- filters: conference/year/area/top_k/model/threshold
+  |-- result display
+  |
+  v
+PaperSearcher
+  |-- QueryParser
+  |-- DataSource
+  |-- IndexStore
+  |-- Retriever
+  |-- OllamaFilter
+  |-- Ranker
+  |-- ResultFormatter
+  |
+  v
+Local paper corpus / plugins/docs / cached indexes
+```
+
+## 模組責任
+
+### App
+
+App 負責使用者體驗，不直接處理搜尋邏輯。
+
+主要職責：
+
+- 提供搜尋輸入框與進階篩選。
+- 選擇 Ollama LLM model 與 embedding model。
+- 顯示資料載入狀態與候選數。
+- 顯示搜尋進度，例如 retrieval、LLM filtering、reranking。
+- 顯示結果列表、符合理由、分數、metadata、連結。
+- 支援重新搜尋、調整 threshold、匯出結果。
+
+建議技術：
+
+- MVP 使用 Streamlit。
+- 若後續需要多人使用，可改為 FastAPI + React/Vue。
+
+### PaperSearcher
+
+PaperSearcher 是核心服務層。App 只呼叫它，不知道內部使用哪些資料來源或模型。
+
+建議公開介面：
+
+```python
+class PaperSearcher:
+    def load_corpus(self, source_config: SourceConfig) -> CorpusStats:
+        ...
+
+    def search(self, request: SearchRequest) -> SearchResponse:
+        ...
+
+    def explain(self, paper_id: str, query: str) -> PaperExplanation:
+        ...
+```
+
+核心子模組：
+
+- `QueryParser`: 將自然語言與 `+/-/[A,B]` 語法轉成 structured intent。
+- `DataSource`: 讀取論文資料，例如 `plugins/docs` Markdown、外部 paper list、arXiv metadata。
+- `IndexStore`: 管理 metadata index、embedding cache、全文/摘要欄位。
+- `Retriever`: 用 keyword、metadata、embedding 做第一階段召回。
+- `OllamaFilter`: 使用本地 LLM 判斷候選是否符合需求。
+- `Ranker`: 結合 embedding score、LLM relevance、metadata boost 排序。
+- `ResultFormatter`: 產生 App 可直接渲染的結果。
+
+## 資料模型
+
+### PaperRecord
+
+```python
+@dataclass
+class PaperRecord:
+    id: str
+    title: str
+    abstract: str | None
+    note_text: str | None
+    conference: str | None
+    year: int | None
+    area: str | None
+    keywords: list[str]
+    tags: list[str]
+    url: str | None
+    local_path: str | None
+```
+
+### SearchRequest
+
+```python
+@dataclass
+class SearchRequest:
+    query: str
+    conferences: list[str] | None = None
+    years: list[int] | None = None
+    areas: list[str] | None = None
+    top_k: int = 30
+    candidate_k: int = 200
+    threshold: float = 0.5
+    require_abstract: bool = False
+    explain: bool = True
+```
+
+### SearchResult
+
+```python
+@dataclass
+class SearchResult:
+    paper: PaperRecord
+    score: float
+    embedding_score: float
+    llm_decision: str
+    reason: str
+    matched_concepts: list[str]
+```
+
+## 搜尋流程
+
+### Stage 0: Corpus loading
+
+1. 掃描 `plugins/docs` 或外部來源。
+2. 解析 Markdown frontmatter。
+3. 萃取 title、conference、area、keywords、tags、abstract/TL;DR。
+4. 建立 `PaperRecord`。
+5. 將 embedding 寫入 cache，避免每次重新計算。
+
+### Stage 1: Query understanding
+
+Ollama 將使用者描述轉成 structured intent：
+
+```json
+{
+  "topic": "RAG for long-context LLM reasoning",
+  "must_have": ["retrieval augmented generation", "reasoning"],
+  "must_not": ["benchmark-only"],
+  "concept_groups": [
+    ["RAG", "retrieval augmented generation", "retrieval enhanced generation"],
+    ["long-context", "long document", "extended context"]
+  ],
+  "preferred_venues": ["ACL", "ICLR", "NeurIPS"],
+  "preferred_years": [2025, 2026]
+}
+```
+
+MVP 可先用 rule-based parser 加上現有 prompt，後續再要求 Ollama 輸出 JSON。
+
+### Stage 2: Candidate retrieval
+
+使用便宜方法先召回候選：
+
+- metadata filter: conference、year、area。
+- keyword match: title、keywords、tags。
+- embedding similarity: query vs title + keywords + abstract/note。
+- optional BM25/full-text: 對 note text 或 abstract 建索引。
+
+輸出 top `candidate_k` 篇候選，交給 Ollama。
+
+### Stage 3: Ollama semantic filtering
+
+對每篇候選建構短 prompt，只放必要資訊：
+
+```text
+User need:
+{query}
+
+Paper:
+Title: {title}
+Venue: {conference} {year}
+Area: {area}
+Keywords: {keywords}
+Abstract or TL;DR: {summary}
+
+Return JSON:
+{
+  "decision": "YES" | "NO",
+  "confidence": 0.0-1.0,
+  "reason": "short reason",
+  "matched_concepts": []
+}
+```
+
+原則：
+
+- 對 must-not 條件採保守判斷。
+- 資訊不足時降低 confidence。
+- 只讓 Ollama 看 top candidates，避免全 corpus 逐篇推理太慢。
+
+### Stage 4: Ranking
+
+建議排序分數：
+
+```text
+final_score =
+  0.45 * embedding_score +
+  0.40 * llm_confidence +
+  0.10 * keyword_score +
+  0.05 * recency_or_venue_boost
+```
+
+MVP 可先用：
+
+```text
+final_score = 0.6 * embedding_score + 0.4 * llm_confidence
+```
+
+### Stage 5: Result presentation
+
+每筆結果顯示：
+
+- Title
+- Conference / year / area
+- Score
+- Why matched
+- Matched concepts
+- Abstract or TL;DR
+- Local note link 或 external URL
+
+## Ollama 角色分工
+
+建議至少使用兩類模型：
+
+- LLM model: 負責 intent extraction、semantic filtering、reason generation。
+- Embedding model: 負責向量召回與相似度排序。
+
+範例設定：
+
+```text
+LLM model: gemma3:4b, qwen2.5:7b, llama3.1:8b
+Embedding model: qwen3-embedding, nomic-embed-text
+```
+
+Ollama 只應處理「需要語意判斷」的階段；大量掃描、解析、cache、向量比對應由 Python 完成。
+
+## App 頁面設計
+
+### Sidebar
+
+- Data source: local `plugins/docs`、paper list、custom folder。
+- Conference selector。
+- Year selector。
+- Area selector。
+- LLM model。
+- Embedding model。
+- Candidate K。
+- Result threshold。
+- Require abstract。
+
+### Main panel
+
+- Natural language search box。
+- Advanced logic syntax guide。
+- Search progress。
+- Result list。
+- Result detail expander。
+- Export button: Markdown/CSV/JSON。
+
+### Result card
+
+```text
+[0.83] Paper Title
+CVPR 2026 / VLM Reasoning
+
+Why matched:
+This paper studies multi-step visual reasoning with tool-assisted VLMs,
+which matches the user's request for tool use and reasoning.
+
+Matched concepts:
+VLM reasoning, tool use, multi-step reasoning
+
+Links:
+Local note / Paper / Code
+```
+
+## 與現有 old/ 雛形的對應
+
+目前 `old/paper_searcher.py` 已有：
+
+- `ChatOllama`
+- `OllamaEmbeddings`
+- semantic YES/NO filter
+- embedding cosine score
+- `+term` / `-term` 初步 hard filter
+
+目前 `old/app.py` 已有：
+
+- Streamlit UI
+- model settings
+- conference/year selector
+- two-stage title -> abstract filtering
+- score threshold
+
+需要修正或重構的點：
+
+- `old/app.py` import `LocalPaperSearcher`，但 `old/paper_searcher.py` 定義的是 `PaperSearcher`。
+- result filtering 使用 `r['has_abstract']`，但 final result 目前沒有寫入 `has_abstract`。
+- `prepare_paper_list.py` 在目前根目錄未看到，資料來源需要重新定義或補齊。
+- strict filter 目前只支援簡單 `+word` / `-word`，尚未完整支援 `[A, B]` concept group。
+- LLM filter 目前只回傳 YES/NO，建議改為 JSON，方便排序與解釋。
+
+## 建議目錄結構
+
+```text
+papersearcher/
+  __init__.py
+  models.py
+  query_parser.py
+  data_sources/
+    __init__.py
+    markdown_source.py
+    paper_list_source.py
+  index_store.py
+  retriever.py
+  ollama_filter.py
+  ranker.py
+  service.py
+
+app/
+  streamlit_app.py
+
+data/
+  cache/
+    papers.jsonl
+    embeddings.sqlite
+
+docs/
+  architecture.md
+```
+
+## MVP 實作順序
+
+1. 定義 `PaperRecord`、`SearchRequest`、`SearchResult`。
+2. 實作 `MarkdownSource`，從 `plugins/docs` 解析論文筆記。
+3. 實作 embedding cache，避免重複呼叫 Ollama。
+4. 實作 `Retriever`，先用 metadata + embedding top-K。
+5. 實作 `OllamaFilter`，回傳 JSON decision/confidence/reason。
+6. 實作 `PaperSearcher.search()` 統一流程。
+7. 將 Streamlit app 改成只呼叫 `PaperSearcher.search()`。
+8. 加入匯出、結果保存、搜尋歷史。
+
+## 風險與對策
+
+### Ollama 推理速度慢
+
+對策：
+
+- 僅對 top-K candidate 做 LLM filtering。
+- 使用 title + keywords + TL;DR，而不是全文。
+- 對相同 query/paper pair 做 decision cache。
+
+### Markdown corpus 很大
+
+對策：
+
+- 啟動時只載入 metadata。
+- note body 延遲讀取。
+- embedding cache 持久化。
+- 建立增量索引，依 file mtime/content hash 更新。
+
+### LLM 輸出不穩定
+
+對策：
+
+- 使用 temperature 0。
+- 要求 JSON schema。
+- JSON parse 失敗時 retry 一次。
+- 最終 fallback 到 `NO` 或低 confidence。
+
+### 使用者描述模糊
+
+對策：
+
+- 先做 intent extraction。
+- 顯示「系統理解的條件」讓使用者確認。
+- 支援 concept group 與 must/must-not 條件。
+
+## 非目標
+
+MVP 階段不處理：
+
+- 線上即時爬取所有論文。
+- PDF 全文解析。
+- 多使用者權限。
+- 分散式向量資料庫。
+- 自動下載模型。
+
+這些可以在本地搜尋流程穩定後再加。
