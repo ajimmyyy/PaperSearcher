@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import logging
 
 from .data_sources import MarkdownPaperSource
@@ -19,6 +20,8 @@ from .ollama_filter import LlmDecision, OllamaFilter
 from .query_parser import QueryParser
 from .ranker import Ranker
 from .retriever import Retriever, normalize_score
+
+ProgressCallback = Callable[[dict[str, object]], None]
 
 
 class PaperSearcher:
@@ -60,20 +63,53 @@ class PaperSearcher:
         self.index.load(papers)
         self.stats = stats
 
-    def search(self, request: SearchRequest) -> SearchResponse:
+    def search(
+        self,
+        request: SearchRequest,
+        progress_callback: ProgressCallback | None = None,
+    ) -> SearchResponse:
         """Run a complete search request."""
         if not self.index.papers:
             self.load_corpus()
 
+        _emit(
+            progress_callback,
+            stage="start",
+            message="開始解析查詢",
+            current=0,
+            total=len(self.index.papers),
+            kept=len(self.index.papers),
+            percent=0.0,
+        )
         parsed = self.parser.parse(request.query)
         candidates = self.retriever.retrieve(self.index.papers, request, parsed)
         max_keyword = max((c.keyword_score for c in candidates), default=0.0)
+        _emit(
+            progress_callback,
+            stage="retrieval",
+            message="第一階段召回完成",
+            current=len(self.index.papers),
+            total=len(self.index.papers),
+            kept=len(candidates),
+            percent=0.20,
+        )
 
         scored_candidates = []
-        for candidate in candidates:
+        total_candidates = len(candidates)
+        for idx, candidate in enumerate(candidates, start=1):
             embedding_raw = self.index.embedding_score(candidate.paper, request.query)
             keyword_score = normalize_score(candidate.keyword_score, max_keyword)
             scored_candidates.append((candidate, embedding_raw, keyword_score))
+            if _should_report(idx, total_candidates):
+                _emit(
+                    progress_callback,
+                    stage="scoring",
+                    message="正在計算候選分數",
+                    current=idx,
+                    total=total_candidates,
+                    kept=len(scored_candidates),
+                    percent=0.20 + 0.35 * _ratio(idx, total_candidates),
+                )
 
         embedding_values = [item[1] for item in scored_candidates]
         embedding_norms = _normalize_scores(embedding_values)
@@ -97,18 +133,38 @@ class PaperSearcher:
             )
 
         ranked_inputs.sort(key=lambda item: item["reranker_score"], reverse=True)
+        before_rerank_cut = len(ranked_inputs)
         if request.use_reranker:
             ranked_inputs = ranked_inputs[: max(1, request.rerank_k)]
+        _emit(
+            progress_callback,
+            stage="rerank",
+            message="Reranker 重排完成",
+            current=before_rerank_cut,
+            total=before_rerank_cut,
+            kept=len(ranked_inputs),
+            percent=0.60,
+        )
 
         use_llm = request.use_llm
         if use_llm and not self.ollama_filter.is_available():
             self.logger.warning("Falling back to retrieval-only search.")
             use_llm = False
+            _emit(
+                progress_callback,
+                stage="llm_unavailable",
+                message="Ollama 無法使用，改用 retrieval-only 搜尋",
+                current=0,
+                total=0,
+                kept=len(ranked_inputs),
+                percent=0.65,
+            )
 
         llm_limit = max(1, request.llm_filter_k) if use_llm else len(ranked_inputs)
+        validation_inputs = ranked_inputs[:llm_limit]
         results: list[SearchResult] = []
 
-        for item in ranked_inputs[:llm_limit]:
+        for idx, item in enumerate(validation_inputs, start=1):
             candidate = item["candidate"]
             paper = candidate.paper
             decision = (
@@ -134,13 +190,34 @@ class PaperSearcher:
             result.score = self.ranker.score(result, use_llm=use_llm)
             if result.score >= request.threshold:
                 results.append(result)
+            if _should_report(idx, len(validation_inputs)):
+                _emit(
+                    progress_callback,
+                    stage="llm_validation" if use_llm else "final_filter",
+                    message="正在驗證並套用分數門檻",
+                    current=idx,
+                    total=len(validation_inputs),
+                    kept=len(results),
+                    percent=0.65 + 0.30 * _ratio(idx, len(validation_inputs)),
+                )
 
         results.sort(key=lambda item: item.score, reverse=True)
+        final_results = results[: max(1, request.top_k)]
+        _emit(
+            progress_callback,
+            stage="complete",
+            message="搜尋完成",
+            current=len(validation_inputs),
+            total=len(validation_inputs),
+            kept=len(final_results),
+            percent=1.0,
+            final_results=len(final_results),
+        )
         return SearchResponse(
             query=request.query,
             total_papers=len(self.index.papers),
             candidates=len(candidates),
-            results=results[: max(1, request.top_k)],
+            results=final_results,
         )
 
     def explain(self, paper_id: str, query: str) -> LlmDecision:
@@ -160,3 +237,20 @@ def _normalize_scores(values: list[float]) -> list[float]:
     if high <= low:
         return [0.0 for _ in values]
     return [(value - low) / (high - low) for value in values]
+
+
+def _emit(callback: ProgressCallback | None, **event: object) -> None:
+    if callback is not None:
+        callback(event)
+
+
+def _ratio(current: int, total: int) -> float:
+    if total <= 0:
+        return 1.0
+    return min(1.0, max(0.0, current / total))
+
+
+def _should_report(current: int, total: int) -> bool:
+    if total <= 0:
+        return True
+    return current == total or current == 1 or current % 10 == 0

@@ -7,6 +7,7 @@ import csv
 import io
 import json
 from pathlib import Path
+import re
 
 import streamlit as st
 
@@ -20,8 +21,7 @@ from papersearcher.data_sources import MarkdownPaperSource
 
 
 DEFAULT_QUERY = (
-    "我想找和 VLM 推理、工具使用或多步推理相關的論文，"
-    "請排除純 robotics 方向的工作。"
+    "我想找和自動駕駛語意分割相關的論文"
 )
 
 
@@ -86,8 +86,27 @@ def main() -> None:
     request = render_search_form(stats, settings)
 
     if request:
-        with st.status("正在搜尋論文", expanded=False) as status:
-            response = searcher.search(request)
+        with st.status("正在搜尋論文", expanded=True) as status:
+            progress_bar = st.progress(0.0)
+            progress_text = st.empty()
+            progress_metrics = st.empty()
+
+            def update_progress(event: dict[str, object]) -> None:
+                percent = float(event.get("percent", 0.0))
+                progress_bar.progress(min(1.0, max(0.0, percent)))
+                progress_text.write(str(event.get("message", "")))
+                current = int(event.get("current", 0) or 0)
+                total = int(event.get("total", 0) or 0)
+                kept = int(event.get("kept", 0) or 0)
+                stage = _progress_stage_label(str(event.get("stage", "")))
+                with progress_metrics.container():
+                    cols = st.columns(4)
+                    cols[0].metric("目前階段", stage)
+                    cols[1].metric("已處理", f"{current:,}")
+                    cols[2].metric("總數", f"{total:,}")
+                    cols[3].metric("目前保留", f"{kept:,}")
+
+            response = searcher.search(request, progress_callback=update_progress)
             status.update(label="搜尋完成", state="complete")
         render_results(response)
 
@@ -229,6 +248,7 @@ def render_search_form(stats, settings: dict) -> SearchRequest | None:
                 options=stats.conferences,
                 default=[],
                 placeholder="全部會議",
+                format_func=format_category_label,
             )
         with filter_cols[1]:
             years = st.multiselect(
@@ -243,6 +263,7 @@ def render_search_form(stats, settings: dict) -> SearchRequest | None:
                 options=stats.areas,
                 default=[],
                 placeholder="全部領域",
+                format_func=format_category_label,
             )
 
         with st.expander("查詢語法"):
@@ -342,13 +363,49 @@ def render_results(response: SearchResponse) -> None:
                 link_cols[2].code(paper.local_path)
 
 
+def _progress_stage_label(stage: str) -> str:
+    labels = {
+        "start": "初始化",
+        "retrieval": "召回",
+        "scoring": "計分",
+        "rerank": "重排",
+        "llm_unavailable": "LLM 不可用",
+        "llm_validation": "LLM 驗證",
+        "final_filter": "門檻篩選",
+        "complete": "完成",
+    }
+    return labels.get(stage, stage or "-")
+
+
 def available_years(conferences: list[str]) -> list[int]:
     years = set()
     for conference in conferences:
-        for token in conference.replace("-", " ").split():
-            if token.isdigit() and len(token) == 4:
-                years.add(int(token))
+        for match in re.findall(r"20\d{2}", conference):
+            years.add(int(match))
     return sorted(years, reverse=True)
+
+
+def format_category_label(value: str) -> str:
+    label = value.replace("_", " ").replace("-", " ").strip()
+    label = re.sub(r"([A-Za-z]+)\s*(20\d{2})$", r"\1 \2", label)
+    special_labels = {
+        "aaai": "AAAI",
+        "acl": "ACL",
+        "ai": "AI",
+        "cvpr": "CVPR",
+        "eccv": "ECCV",
+        "iccv": "ICCV",
+        "iclr": "ICLR",
+        "icml": "ICML",
+        "llm": "LLM",
+        "neurips": "NeurIPS",
+        "rag": "RAG",
+        "vlm": "VLM",
+    }
+    return " ".join(
+        special_labels.get(part.lower(), part.capitalize())
+        for part in label.split()
+    )
 
 
 def _response_to_dict(response: SearchResponse) -> dict:

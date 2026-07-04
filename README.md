@@ -80,6 +80,9 @@ SourceConfig(
 
 The generated cache lives under `data/cache/` and is ignored by git.
 
+During search, the Streamlit app shows stage progress and the retained count
+after retrieval, reranking, validation, and threshold filtering.
+
 ## Docs
 
 - [Architecture](docs/architecture.md)

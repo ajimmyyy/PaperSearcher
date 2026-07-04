@@ -15,6 +15,7 @@ from papersearcher.models import CorpusStats, PaperRecord, SourceConfig
 class MarkdownPaperSource:
     """Read paper notes from a plugins/docs-like directory."""
 
+    CACHE_SCHEMA_VERSION = "v2_path_categories"
     _KEY_VALUE_RE = re.compile(r"^\*\*(?P<key>[^*]+)\*\*:\s*(?P<value>.+?)\s*$")
     _HEADING_RE = re.compile(r"^#\s+(?P<title>.+?)\s*$", re.MULTILINE)
 
@@ -88,7 +89,10 @@ class MarkdownPaperSource:
         suffix = "full" if self.config.include_note_text else "meta"
         limit = self.config.max_files if self.config.max_files else "all"
         docs_key = re.sub(r"[^A-Za-z0-9_.-]+", "_", self.docs_dir.as_posix()).strip("_")
-        return Path(self.config.cache_dir) / f"papers_{docs_key}_{suffix}_{limit}.jsonl"
+        filename = (
+            f"papers_{self.CACHE_SCHEMA_VERSION}_{docs_key}_{suffix}_{limit}.jsonl"
+        )
+        return Path(self.config.cache_dir) / filename
 
     def _try_load_cache(
         self,
@@ -132,9 +136,9 @@ class MarkdownPaperSource:
         title = _strip_paper_note_prefix(title)
 
         kv = self._metadata_block(body)
-        conference = _first_string(kv.get("conference")) or rel.parts[0]
+        conference = rel.parts[0]
         year = _year_from_conference(conference)
-        area = _first_string(kv.get("area")) or rel.parts[1].replace("_", " ")
+        area = rel.parts[1]
         keywords = _split_csv(_first_string(kv.get("keywords")))
         tags = _as_list(meta.get("tags"))
         abstract = _section_text(body, "TL;DR") or _section_text(body, "Abstract")
