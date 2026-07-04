@@ -6,6 +6,7 @@ import logging
 import math
 from typing import Protocol
 
+from .defaults import DEFAULT_EMBED_MODEL
 from .models import PaperRecord
 
 
@@ -17,7 +18,7 @@ class Embedder(Protocol):
 class OllamaEmbeddingProvider:
     """Thin wrapper around langchain_ollama.OllamaEmbeddings."""
 
-    def __init__(self, model_name: str = "nomic-embed-text"):
+    def __init__(self, model_name: str = DEFAULT_EMBED_MODEL):
         self.model_name = model_name
         self._embedder = None
 

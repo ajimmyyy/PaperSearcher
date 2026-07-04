@@ -356,8 +356,9 @@ LLM confidence 的建議處理：
 範例設定：
 
 ```text
-LLM model: gemma3:4b, qwen2.5:7b, llama3.1:8b
-Embedding model: qwen3-embedding, nomic-embed-text
+LLM model: gemma4:e4b
+Embedding model: qwen3-embedding:0.6b
+Reranker model: qwen3-reranker-0.6b-q8_0
 ```
 
 Ollama 只應處理「需要語意判斷」的階段；大量掃描、解析、cache、向量比對應由 Python 完成。

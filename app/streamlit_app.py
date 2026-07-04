@@ -10,6 +10,11 @@ from pathlib import Path
 
 import streamlit as st
 
+from papersearcher.defaults import (
+    DEFAULT_EMBED_MODEL,
+    DEFAULT_LLM_MODEL,
+    DEFAULT_RERANKER_MODEL,
+)
 from papersearcher import PaperSearcher, SearchRequest, SearchResponse, SourceConfig
 
 
@@ -35,6 +40,7 @@ def main() -> None:
     settings_key = (
         settings["llm_model_name"],
         settings["embed_model_name"],
+        settings["reranker_model_name"],
         settings["use_embeddings"],
         settings["embedding_mode"],
         settings["include_note_text"],
@@ -46,6 +52,7 @@ def main() -> None:
         st.session_state.searcher = get_loaded_searcher(
             llm_model_name=settings["llm_model_name"],
             embed_model_name=settings["embed_model_name"],
+            reranker_model_name=settings["reranker_model_name"],
             use_embeddings=settings["use_embeddings"],
             embedding_mode=settings["embedding_mode"],
             docs_dir=settings["docs_dir"],
@@ -96,8 +103,13 @@ def render_sidebar() -> dict:
 
         st.divider()
         st.header("Ollama")
-        llm_model_name = st.text_input("LLM model", value="gemma3:4b")
-        embed_model_name = st.text_input("Embedding model", value="nomic-embed-text")
+        llm_model_name = st.text_input("LLM model", value=DEFAULT_LLM_MODEL)
+        embed_model_name = st.text_input("Embedding model", value=DEFAULT_EMBED_MODEL)
+        reranker_model_name = st.text_input(
+            "Reranker model",
+            value=DEFAULT_RERANKER_MODEL,
+            help="Reserved for a future cross-encoder reranker. Current reranker uses normalized embedding + keyword scores.",
+        )
         use_embeddings = st.checkbox("Use embedding score", value=False)
         embedding_mode = st.selectbox(
             "Embedding mode",
@@ -123,6 +135,7 @@ def render_sidebar() -> dict:
         "max_files": int(max_files) if max_files else None,
         "llm_model_name": llm_model_name,
         "embed_model_name": embed_model_name,
+        "reranker_model_name": reranker_model_name,
         "use_embeddings": use_embeddings,
         "embedding_mode": embedding_mode,
         "use_llm": use_llm,
@@ -140,6 +153,7 @@ def render_sidebar() -> dict:
 def get_loaded_searcher(
     llm_model_name: str,
     embed_model_name: str,
+    reranker_model_name: str,
     use_embeddings: bool,
     embedding_mode: str,
     docs_dir: str,
@@ -149,6 +163,7 @@ def get_loaded_searcher(
     searcher = PaperSearcher(
         llm_model_name=llm_model_name,
         embed_model_name=embed_model_name,
+        reranker_model_name=reranker_model_name,
         use_embeddings=use_embeddings,
         embedding_mode=embedding_mode,
     )

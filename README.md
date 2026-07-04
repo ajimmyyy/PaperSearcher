@@ -28,8 +28,9 @@ Run the Streamlit app:
 from papersearcher import PaperSearcher, SearchRequest, SourceConfig
 
 searcher = PaperSearcher(
-    llm_model_name="gemma3:4b",
-    embed_model_name="nomic-embed-text",
+    llm_model_name="gemma4:e4b",
+    embed_model_name="qwen3-embedding:0.6b",
+    reranker_model_name="qwen3-reranker-0.6b-q8_0",
     embedding_mode="compact",
 )
 

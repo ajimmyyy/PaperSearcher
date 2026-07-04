@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 
 from .data_sources import MarkdownPaperSource
+from .defaults import DEFAULT_EMBED_MODEL, DEFAULT_LLM_MODEL, DEFAULT_RERANKER_MODEL
 from .index_store import IndexStore, OllamaEmbeddingProvider
 from .models import (
     CorpusStats,
@@ -24,12 +25,14 @@ class PaperSearcher:
 
     def __init__(
         self,
-        llm_model_name: str = "gemma3:4b",
-        embed_model_name: str | None = "nomic-embed-text",
+        llm_model_name: str = DEFAULT_LLM_MODEL,
+        embed_model_name: str | None = DEFAULT_EMBED_MODEL,
+        reranker_model_name: str | None = DEFAULT_RERANKER_MODEL,
         use_embeddings: bool = True,
         embedding_mode: str = "compact",
     ):
         self.logger = logging.getLogger(__name__)
+        self.reranker_model_name = reranker_model_name
         self.parser = QueryParser()
         self.retriever = Retriever(self.parser)
         self.ranker = Ranker()

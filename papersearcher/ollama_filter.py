@@ -7,6 +7,7 @@ import json
 import logging
 import re
 
+from .defaults import DEFAULT_LLM_MODEL
 from .models import PaperRecord
 
 
@@ -25,7 +26,7 @@ class LlmDecision:
 class OllamaFilter:
     """Use a local Ollama chat model to decide semantic relevance."""
 
-    def __init__(self, model_name: str = "gemma3:4b", temperature: float = 0):
+    def __init__(self, model_name: str = DEFAULT_LLM_MODEL, temperature: float = 0):
         self.model_name = model_name
         self.temperature = temperature
         self.logger = logging.getLogger(__name__)
