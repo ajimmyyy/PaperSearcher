@@ -90,6 +90,7 @@ PaperSearcher
   |-- DataSource
   |-- IndexStore
   |-- Retriever
+  |-- Reranker
   |-- OllamaFilter
   |-- Ranker
   |-- ResultFormatter
@@ -142,8 +143,9 @@ class PaperSearcher:
 - `DataSource`: 讀取論文資料，例如 `plugins/docs` Markdown、外部 paper list、arXiv metadata。
 - `IndexStore`: 管理 metadata index、embedding cache、全文/摘要欄位。
 - `Retriever`: 用 keyword、metadata、embedding 做第一階段召回。
-- `OllamaFilter`: 使用本地 LLM 判斷候選是否符合需求。
-- `Ranker`: 結合 embedding score、LLM relevance、metadata boost 排序。
+- `Reranker`: 對 Retriever 召回的候選做第二階段重排，可使用 embedding cosine 或真正的 cross-encoder reranker。
+- `OllamaFilter`: 使用本地 LLM 對 reranker top-N 做最終語意驗證與理由生成。
+- `Ranker`: 結合 retriever score、reranker score、LLM confidence、metadata boost 排序。
 - `ResultFormatter`: 產生 App 可直接渲染的結果。
 
 ## 資料模型
@@ -177,9 +179,13 @@ class SearchRequest:
     areas: list[str] | None = None
     top_k: int = 30
     candidate_k: int = 200
+    rerank_k: int = 80
+    llm_filter_k: int = 20
     threshold: float = 0.5
     require_abstract: bool = False
     explain: bool = True
+    use_reranker: bool = True
+    use_llm: bool = True
 ```
 
 ### SearchResult
@@ -190,6 +196,9 @@ class SearchResult:
     paper: PaperRecord
     score: float
     embedding_score: float
+    keyword_score: float
+    reranker_score: float
+    llm_confidence: float
     llm_decision: str
     reason: str
     matched_concepts: list[str]
@@ -234,11 +243,22 @@ MVP 可先用 rule-based parser 加上現有 prompt，後續再要求 Ollama 輸
 - embedding similarity: query vs title + keywords + abstract/note。
 - optional BM25/full-text: 對 note text 或 abstract 建索引。
 
-輸出 top `candidate_k` 篇候選，交給 Ollama。
+輸出 top `candidate_k` 篇候選，交給 reranker。這一層應盡量便宜、可 cache，目標是高 recall，而不是最終精準排序。
 
-### Stage 3: Ollama semantic filtering
+### Stage 3: Reranking
 
-對每篇候選建構短 prompt，只放必要資訊：
+Reranker 負責把 Stage 2 的候選重新排序，讓最相關的論文排到前面。它比逐篇 LLM filtering 更適合處理較大的候選集合。
+
+建議支援兩種 reranker：
+
+- **Embedding reranker**: 使用 query embedding 與 paper embedding cosine similarity。實作簡單、速度快、容易 cache，是 MVP 預設方案。
+- **Cross-encoder reranker**: 使用真正的 reranker model 對 `(query, paper text)` 輸出 relevance score。精度通常較好，但推理成本較高，可作為進階模式。
+
+Reranker 輸出 top `rerank_k`，再交給後續排名或 LLM 驗證。
+
+### Stage 4: Optional Ollama semantic validation
+
+Ollama 不應處理所有候選；它只處理 reranker top-N，用於「保守判斷」與「產生可讀理由」。對每篇 top paper 建構短 prompt，只放必要資訊：
 
 ```text
 User need:
@@ -264,27 +284,56 @@ Return JSON:
 
 - 對 must-not 條件採保守判斷。
 - 資訊不足時降低 confidence。
-- 只讓 Ollama 看 top candidates，避免全 corpus 逐篇推理太慢。
+- 只讓 Ollama 看 reranker top-N，避免全 corpus 或大量候選逐篇推理太慢。
+- 快速搜尋模式可以關閉 Ollama，只使用 Retriever + Reranker。
+- 精準搜尋模式使用 Retriever + Reranker + OllamaFilter。
 
-### Stage 4: Ranking
+### Stage 5: Ranking
 
-建議排序分數：
+不同訊號不能直接相加。Embedding cosine similarity 通常落在約 `0.3-0.9` 的窄區間；LLM confidence 則是模型自報的 `0.0-1.0`，不一定校準。若直接加權，某個訊號可能因尺度或分布差異主導排序。
+
+所有 ranking features 必須先轉成同一尺度的 calibrated score：
+
+- `keyword_score_norm`: 對候選集合做 min-max、log scaling 或 percentile normalization。
+- `embedding_score_norm`: 對同一次 query 的候選 embedding cosine 做 min-max 或 z-score + sigmoid。不要直接使用 raw cosine。
+- `reranker_score_norm`: 若是 cross-encoder logits，需 sigmoid 或 per-query normalization；若是 embedding reranker，同樣使用 normalized cosine。
+- `llm_confidence_calibrated`: LLM 自報 confidence 只能視為弱訊號。建議用離散 mapping、歷史校準，或只作 gating。
+- `recency_or_venue_boost_norm`: 固定在小範圍，例如 `0.0-1.0`，且權重保持低。
+
+建議排序分數使用 normalized features：
 
 ```text
 final_score =
-  0.45 * embedding_score +
-  0.40 * llm_confidence +
-  0.10 * keyword_score +
-  0.05 * recency_or_venue_boost
+  0.35 * reranker_score_norm +
+  0.30 * llm_confidence_calibrated +
+  0.20 * embedding_score_norm +
+  0.10 * keyword_score_norm +
+  0.05 * recency_or_venue_boost_norm
 ```
 
 MVP 可先用：
 
 ```text
-final_score = 0.6 * embedding_score + 0.4 * llm_confidence
+final_score = 0.7 * reranker_score_norm + 0.3 * keyword_score_norm
 ```
 
-### Stage 5: Result presentation
+若啟用 Ollama validation：
+
+```text
+final_score =
+  0.55 * reranker_score_norm +
+  0.25 * llm_confidence_calibrated +
+  0.20 * keyword_score_norm
+```
+
+LLM confidence 的建議處理：
+
+- 第一版可採離散校準：`YES + high confidence -> 1.0`、`YES + medium -> 0.7`、`YES + low -> 0.4`、`NO -> 0.0`。
+- 若模型只輸出 `YES/NO`，可把 LLM 當 gating，不放入 final score。
+- 若使用者累積人工回饋，可用驗證集把 LLM confidence 做 isotonic regression 或 temperature scaling。
+- UI 應分開顯示 raw score 與 normalized/calibrated score，避免使用者誤解。
+
+### Stage 6: Result presentation
 
 每筆結果顯示：
 
@@ -302,6 +351,7 @@ final_score = 0.6 * embedding_score + 0.4 * llm_confidence
 
 - LLM model: 負責 intent extraction、semantic filtering、reason generation。
 - Embedding model: 負責向量召回與相似度排序。
+- Reranker model: 負責對 Retriever 候選重排。MVP 可先用 embedding cosine；進階版可接 bge-reranker、jina-reranker、qwen reranker 等 cross-encoder 類模型。
 
 範例設定：
 
@@ -391,6 +441,7 @@ papersearcher/
     paper_list_source.py
   index_store.py
   retriever.py
+  reranker.py
   ollama_filter.py
   ranker.py
   service.py
@@ -413,10 +464,11 @@ docs/
 2. 實作 `MarkdownSource`，從 `plugins/docs` 解析論文筆記。
 3. 實作 embedding cache，避免重複呼叫 Ollama。
 4. 實作 `Retriever`，先用 metadata + embedding top-K。
-5. 實作 `OllamaFilter`，回傳 JSON decision/confidence/reason。
-6. 實作 `PaperSearcher.search()` 統一流程。
-7. 將 Streamlit app 改成只呼叫 `PaperSearcher.search()`。
-8. 加入匯出、結果保存、搜尋歷史。
+5. 實作 `Reranker`，先支援 embedding rerank，後續可接 cross-encoder reranker。
+6. 實作 `OllamaFilter`，只對 reranker top-N 回傳 JSON decision/confidence/reason。
+7. 實作 `PaperSearcher.search()` 統一流程。
+8. 將 Streamlit app 改成只呼叫 `PaperSearcher.search()`。
+9. 加入匯出、結果保存、搜尋歷史。
 
 ## 風險與對策
 
@@ -425,6 +477,7 @@ docs/
 對策：
 
 - 僅對 top-K candidate 做 LLM filtering。
+- 在 LLM 前加入 reranker，讓 LLM 只看 top-N。
 - 使用 title + keywords + TL;DR，而不是全文。
 - 對相同 query/paper pair 做 decision cache。
 
@@ -445,6 +498,7 @@ docs/
 - 要求 JSON schema。
 - JSON parse 失敗時 retry 一次。
 - 最終 fallback 到 `NO` 或低 confidence。
+- 不直接把 raw LLM confidence 與 raw embedding cosine 加權；先做 normalization/calibration，或將 LLM 僅作 gating。
 
 ### 使用者描述模糊
 

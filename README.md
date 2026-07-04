@@ -2,6 +2,20 @@
 
 Ollama-driven local paper searcher.
 
+Pipeline:
+
+```text
+Retriever -> Reranker -> optional Ollama validation/explanation -> Ranker
+```
+
+The reranker stage is the preferred Stage 3 path. Ollama should only validate
+or explain the reranker top results when precision or readable reasoning is
+needed.
+
+Ranking combines only normalized or calibrated features. Raw embedding cosine
+scores and raw LLM self-reported confidence should not be directly weighted
+together.
+
 ## Quick Start
 
 Run the Streamlit app:
