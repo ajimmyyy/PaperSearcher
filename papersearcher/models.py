@@ -79,9 +79,12 @@ class SearchRequest:
     areas: list[str] | None = None
     top_k: int = 30
     candidate_k: int = 200
+    rerank_k: int = 80
+    llm_filter_k: int = 20
     threshold: float = 0.5
     require_abstract: bool = False
     explain: bool = True
+    use_reranker: bool = True
     use_llm: bool = True
 
 
@@ -93,6 +96,7 @@ class SearchResult:
     score: float
     embedding_score: float = 0.0
     keyword_score: float = 0.0
+    reranker_score: float = 0.0
     llm_confidence: float = 0.0
     llm_decision: str = "SKIPPED"
     reason: str = ""

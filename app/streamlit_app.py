@@ -36,6 +36,8 @@ def main() -> None:
         settings["llm_model_name"],
         settings["embed_model_name"],
         settings["use_embeddings"],
+        settings["embedding_mode"],
+        settings["include_note_text"],
         settings["docs_dir"],
         settings["max_files"],
     )
@@ -45,7 +47,9 @@ def main() -> None:
             llm_model_name=settings["llm_model_name"],
             embed_model_name=settings["embed_model_name"],
             use_embeddings=settings["use_embeddings"],
+            embedding_mode=settings["embedding_mode"],
             docs_dir=settings["docs_dir"],
+            include_note_text=settings["include_note_text"],
             max_files=settings["max_files"],
         )
         st.session_state.searcher_settings_key = settings_key
@@ -75,6 +79,11 @@ def render_sidebar() -> dict:
         st.header("Corpus")
         docs_dir = st.text_input("Docs directory", value="plugins/docs")
         max_files_enabled = st.checkbox("Limit corpus size", value=False)
+        include_note_text = st.checkbox(
+            "Load full note text",
+            value=False,
+            help="Needed only when field-aware embeddings should include note_text.",
+        )
         max_files = None
         if max_files_enabled:
             max_files = st.number_input(
@@ -90,11 +99,19 @@ def render_sidebar() -> dict:
         llm_model_name = st.text_input("LLM model", value="gemma3:4b")
         embed_model_name = st.text_input("Embedding model", value="nomic-embed-text")
         use_embeddings = st.checkbox("Use embedding score", value=False)
+        embedding_mode = st.selectbox(
+            "Embedding mode",
+            options=["compact", "field-aware"],
+            index=0,
+            help="Compact embeds title + keywords + area + abstract once. Field-aware embeds fields separately and blends them.",
+        )
         use_llm = st.checkbox("Use Ollama semantic filter", value=True)
 
         st.divider()
         st.header("Search")
         candidate_k = st.slider("Candidates for reranking", 20, 500, 120, step=20)
+        rerank_k = st.slider("Reranker top-K", 10, 300, 80, step=10)
+        llm_filter_k = st.slider("Ollama validation top-K", 5, 100, 20, step=5)
         top_k = st.slider("Results to show", 5, 100, 20, step=5)
         threshold = st.slider("Score threshold", 0.0, 1.0, 0.2, step=0.05)
         require_abstract = st.checkbox("Require abstract or TL;DR", value=False)
@@ -102,12 +119,16 @@ def render_sidebar() -> dict:
 
     return {
         "docs_dir": docs_dir,
+        "include_note_text": include_note_text,
         "max_files": int(max_files) if max_files else None,
         "llm_model_name": llm_model_name,
         "embed_model_name": embed_model_name,
         "use_embeddings": use_embeddings,
+        "embedding_mode": embedding_mode,
         "use_llm": use_llm,
         "candidate_k": candidate_k,
+        "rerank_k": rerank_k,
+        "llm_filter_k": llm_filter_k,
         "top_k": top_k,
         "threshold": threshold,
         "require_abstract": require_abstract,
@@ -120,15 +141,24 @@ def get_loaded_searcher(
     llm_model_name: str,
     embed_model_name: str,
     use_embeddings: bool,
+    embedding_mode: str,
     docs_dir: str,
+    include_note_text: bool,
     max_files: int | None,
 ) -> PaperSearcher:
     searcher = PaperSearcher(
         llm_model_name=llm_model_name,
         embed_model_name=embed_model_name,
         use_embeddings=use_embeddings,
+        embedding_mode=embedding_mode,
     )
-    searcher.load_corpus(SourceConfig(docs_dir=docs_dir, max_files=max_files))
+    searcher.load_corpus(
+        SourceConfig(
+            docs_dir=docs_dir,
+            include_note_text=include_note_text,
+            max_files=max_files,
+        )
+    )
     return searcher
 
 
@@ -199,6 +229,8 @@ def render_search_form(stats, settings: dict) -> SearchRequest | None:
         areas=areas or None,
         top_k=settings["top_k"],
         candidate_k=settings["candidate_k"],
+        rerank_k=settings["rerank_k"],
+        llm_filter_k=settings["llm_filter_k"],
         threshold=settings["threshold"],
         require_abstract=settings["require_abstract"],
         use_llm=settings["use_llm"],
@@ -236,12 +268,13 @@ def render_results(response: SearchResponse) -> None:
         paper = result.paper
         heading = f"{idx}. [{result.score:.2f}] {paper.title}"
         with st.expander(heading, expanded=idx <= 3):
-            meta_cols = st.columns(5)
+            meta_cols = st.columns(6)
             meta_cols[0].metric("Keyword", f"{result.keyword_score:.2f}")
             meta_cols[1].metric("Embedding", f"{result.embedding_score:.2f}")
-            meta_cols[2].metric("LLM", f"{result.llm_confidence:.2f}")
-            meta_cols[3].metric("Decision", result.llm_decision)
-            meta_cols[4].metric("Year", str(paper.year or "-"))
+            meta_cols[2].metric("Reranker", f"{result.reranker_score:.2f}")
+            meta_cols[3].metric("LLM", f"{result.llm_confidence:.2f}")
+            meta_cols[4].metric("Decision", result.llm_decision)
+            meta_cols[5].metric("Year", str(paper.year or "-"))
 
             st.write(f"**Venue:** {paper.conference or '-'}")
             st.write(f"**Area:** {paper.area or '-'}")
@@ -290,6 +323,10 @@ def _response_to_csv(response: SearchResponse) -> str:
         output,
         fieldnames=[
             "score",
+            "keyword_score",
+            "embedding_score",
+            "reranker_score",
+            "llm_confidence",
             "title",
             "conference",
             "year",
@@ -306,6 +343,10 @@ def _response_to_csv(response: SearchResponse) -> str:
         writer.writerow(
             {
                 "score": f"{result.score:.4f}",
+                "keyword_score": f"{result.keyword_score:.4f}",
+                "embedding_score": f"{result.embedding_score:.4f}",
+                "reranker_score": f"{result.reranker_score:.4f}",
+                "llm_confidence": f"{result.llm_confidence:.4f}",
                 "title": paper.title,
                 "conference": paper.conference or "",
                 "year": paper.year or "",

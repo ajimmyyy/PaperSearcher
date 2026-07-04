@@ -30,6 +30,7 @@ from papersearcher import PaperSearcher, SearchRequest, SourceConfig
 searcher = PaperSearcher(
     llm_model_name="gemma3:4b",
     embed_model_name="nomic-embed-text",
+    embedding_mode="compact",
 )
 
 searcher.load_corpus(SourceConfig(docs_dir="plugins/docs"))
@@ -39,6 +40,9 @@ response = searcher.search(
         query="VLM reasoning with tool use",
         conferences=["CVPR"],
         years=[2026],
+        candidate_k=200,
+        rerank_k=80,
+        llm_filter_k=20,
         top_k=10,
     )
 )
@@ -56,6 +60,11 @@ response = searcher.search(
     SearchRequest(query="video understanding", use_llm=False, threshold=0)
 )
 ```
+
+Embedding modes:
+
+- `compact`: embed one short string per paper: title, keywords, area, and abstract/TL;DR.
+- `field-aware`: embed title, keywords, abstract/TL;DR, and optional note text separately, then blend weighted similarities.
 
 ## Docs
 

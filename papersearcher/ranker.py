@@ -11,8 +11,8 @@ class Ranker:
     def score(self, result: SearchResult, use_llm: bool = True) -> float:
         if use_llm:
             return (
-                0.45 * result.embedding_score
-                + 0.40 * result.llm_confidence
-                + 0.15 * result.keyword_score
+                0.55 * result.reranker_score
+                + 0.25 * result.llm_confidence
+                + 0.20 * result.keyword_score
             )
-        return 0.75 * result.keyword_score + 0.25 * result.embedding_score
+        return 0.70 * result.reranker_score + 0.30 * result.keyword_score
