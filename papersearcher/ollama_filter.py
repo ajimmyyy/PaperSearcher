@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 import json
 import logging
 import re
+from time import perf_counter
 
 from .defaults import DEFAULT_LLM_MODEL
 from .models import PaperRecord
@@ -35,31 +36,56 @@ class OllamaFilter:
     def is_available(self) -> bool:
         try:
             self._ensure_chain()
+            self.logger.info("ollama filter available model=%s", self.model_name)
             return True
         except Exception as exc:
-            self.logger.warning("Ollama filter unavailable: %s", exc)
+            self.logger.warning("ollama filter unavailable model=%s error=%s", self.model_name, exc)
             return False
 
     def judge(self, query: str, paper: PaperRecord) -> LlmDecision:
+        started = perf_counter()
+        payload = {
+            "query": query,
+            "title": paper.title,
+            "venue": " ".join(
+                part
+                for part in [paper.conference, str(paper.year or "")]
+                if part
+            ),
+            "area": paper.area or "",
+            "keywords": ", ".join(paper.keywords),
+            "summary": paper.summary_for_llm(),
+        }
+        self.logger.info(
+            "llm filter request model=%s paper_id=%s title=%r query=%r summary_chars=%d",
+            self.model_name,
+            paper.id,
+            _truncate(paper.title, 120),
+            _truncate(query, 160),
+            len(payload["summary"]),
+        )
         try:
             chain = self._ensure_chain()
-            raw = chain.invoke(
-                {
-                    "query": query,
-                    "title": paper.title,
-                    "venue": " ".join(
-                        part
-                        for part in [paper.conference, str(paper.year or "")]
-                        if part
-                    ),
-                    "area": paper.area or "",
-                    "keywords": ", ".join(paper.keywords),
-                    "summary": paper.summary_for_llm(),
-                }
+            raw = chain.invoke(payload)
+            decision = _parse_decision(str(raw))
+            self.logger.info(
+                "llm filter response model=%s paper_id=%s decision=%s confidence=%.4f elapsed_ms=%d raw=%r",
+                self.model_name,
+                paper.id,
+                decision.decision,
+                decision.confidence,
+                int((perf_counter() - started) * 1000),
+                _truncate(str(raw), 700),
             )
-            return _parse_decision(str(raw))
+            return decision
         except Exception as exc:
-            self.logger.error("LLM relevance check failed for %s: %s", paper.title, exc)
+            self.logger.exception(
+                "llm filter error model=%s paper_id=%s title=%r elapsed_ms=%d",
+                self.model_name,
+                paper.id,
+                _truncate(paper.title, 120),
+                int((perf_counter() - started) * 1000),
+            )
             return LlmDecision(
                 decision="NO",
                 confidence=0.0,
@@ -145,3 +171,10 @@ def _extract_json(text: str) -> str | None:
         return text
     match = re.search(r"\{.*\}", text, flags=re.DOTALL)
     return match.group(0) if match else None
+
+
+def _truncate(value: str, limit: int) -> str:
+    text = value.replace("\n", "\\n")
+    if len(text) <= limit:
+        return text
+    return text[: limit - 3] + "..."

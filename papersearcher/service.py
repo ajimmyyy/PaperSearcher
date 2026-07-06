@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Callable
 import logging
+from time import perf_counter
 
 from .data_sources import MarkdownPaperSource
 from .defaults import DEFAULT_EMBED_MODEL, DEFAULT_LLM_MODEL, DEFAULT_RERANKER_MODEL
+from .logging_config import configure_logging
 from .index_store import IndexStore, OllamaEmbeddingProvider
 from .models import (
     CorpusStats,
@@ -36,8 +38,17 @@ class PaperSearcher:
         use_embeddings: bool = True,
         embedding_mode: str = "compact",
     ):
+        configure_logging()
         self.logger = logging.getLogger(__name__)
         self.reranker_model_name = reranker_model_name
+        self.logger.info(
+            "initializing PaperSearcher llm_model=%s embed_model=%s reranker_model=%s use_embeddings=%s embedding_mode=%s",
+            llm_model_name,
+            embed_model_name,
+            reranker_model_name,
+            use_embeddings,
+            embedding_mode,
+        )
         self.parser = QueryParser()
         self.retriever = Retriever(self.parser)
         self.ranker = Ranker()
@@ -55,21 +66,51 @@ class PaperSearcher:
 
     def load_corpus(self, source_config: SourceConfig | None = None) -> CorpusStats:
         """Load papers from a configured source into memory."""
+        started = perf_counter()
         source_config = source_config or SourceConfig()
+        self.logger.info(
+            "loading corpus docs_dir=%s include_note_text=%s max_files=%s use_jsonl_cache=%s rebuild_cache=%s num_workers=%s",
+            source_config.docs_dir,
+            source_config.include_note_text,
+            source_config.max_files,
+            source_config.use_jsonl_cache,
+            source_config.rebuild_cache,
+            source_config.num_workers,
+        )
         source = MarkdownPaperSource(source_config)
         papers, stats = source.load()
         self.index.load(papers)
         if self.reranker is not None:
             self.reranker.clear_cache()
         self.stats = stats
+        self.logger.info(
+            "corpus loaded total_papers=%d conferences=%d areas=%d source=%s elapsed_ms=%d",
+            stats.total_papers,
+            len(stats.conferences),
+            len(stats.areas),
+            stats.source,
+            int((perf_counter() - started) * 1000),
+        )
         return stats
 
     def load_records(self, papers: list[PaperRecord], stats: CorpusStats) -> None:
         """Load an already parsed corpus into this searcher."""
+        started = perf_counter()
+        self.logger.info(
+            "loading provided records papers=%d stats_total=%d source=%s",
+            len(papers),
+            stats.total_papers,
+            stats.source,
+        )
         self.index.load(papers)
         if self.reranker is not None:
             self.reranker.clear_cache()
         self.stats = stats
+        self.logger.info(
+            "provided records loaded papers=%d elapsed_ms=%d",
+            len(self.index.papers),
+            int((perf_counter() - started) * 1000),
+        )
 
     def search(
         self,
@@ -77,8 +118,26 @@ class PaperSearcher:
         progress_callback: ProgressCallback | None = None,
     ) -> SearchResponse:
         """Run a complete search request."""
+        started = perf_counter()
         if not self.index.papers:
             self.load_corpus()
+
+        self.logger.info(
+            "search start query=%r total_papers=%d conferences=%s years=%s areas=%s candidate_k=%d rerank_k=%d llm_filter_k=%d top_k=%d threshold=%.4f require_abstract=%s use_reranker=%s use_llm=%s",
+            _truncate(request.query, 300),
+            len(self.index.papers),
+            request.conferences,
+            request.years,
+            request.areas,
+            request.candidate_k,
+            request.rerank_k,
+            request.llm_filter_k,
+            request.top_k,
+            request.threshold,
+            request.require_abstract,
+            request.use_reranker,
+            request.use_llm,
+        )
 
         _emit(
             progress_callback,
@@ -90,8 +149,24 @@ class PaperSearcher:
             percent=0.0,
         )
         parsed = self.parser.parse(request.query)
+        self.logger.info(
+            "query parsed soft_terms=%d positive_terms=%d negative_terms=%d positive_groups=%d negative_groups=%d retrieval_terms=%d",
+            len(parsed.soft_terms),
+            len(parsed.positive_terms),
+            len(parsed.negative_terms),
+            len(parsed.positive_groups),
+            len(parsed.negative_groups),
+            len(parsed.retrieval_terms),
+        )
         candidates = self.retriever.retrieve(self.index.papers, request, parsed)
         max_keyword = max((c.keyword_score for c in candidates), default=0.0)
+        self.logger.info(
+            "retrieval complete total_papers=%d candidates=%d candidate_k=%d max_keyword=%.4f",
+            len(self.index.papers),
+            len(candidates),
+            request.candidate_k,
+            max_keyword,
+        )
         _emit(
             progress_callback,
             stage="retrieval",
@@ -121,6 +196,13 @@ class PaperSearcher:
 
         embedding_values = [item[1] for item in scored_candidates]
         embedding_norms = _normalize_scores(embedding_values)
+        self.logger.info(
+            "candidate scoring complete candidates=%d embeddings_enabled=%s embedding_min=%.4f embedding_max=%.4f",
+            len(scored_candidates),
+            self.index.embedder is not None,
+            min(embedding_values, default=0.0),
+            max(embedding_values, default=0.0),
+        )
 
         ranked_inputs = []
         for idx, (candidate, embedding_raw, keyword_score) in enumerate(scored_candidates):
@@ -155,6 +237,13 @@ class PaperSearcher:
         before_rerank_cut = len(ranked_inputs)
         if request.use_reranker:
             ranked_inputs = ranked_inputs[: max(1, request.rerank_k)]
+        self.logger.info(
+            "rerank complete before=%d kept=%d use_reranker=%s reranker_model=%s",
+            before_rerank_cut,
+            len(ranked_inputs),
+            request.use_reranker,
+            self.reranker_model_name,
+        )
         _emit(
             progress_callback,
             stage="rerank",
@@ -181,6 +270,13 @@ class PaperSearcher:
 
         llm_limit = max(1, request.llm_filter_k) if use_llm else len(ranked_inputs)
         validation_inputs = ranked_inputs[:llm_limit]
+        self.logger.info(
+            "validation prepared use_llm=%s ranked_inputs=%d validation_inputs=%d llm_filter_k=%d",
+            use_llm,
+            len(ranked_inputs),
+            len(validation_inputs),
+            request.llm_filter_k,
+        )
         results: list[SearchResult] = []
         rejected_results: list[SearchResult] = []
 
@@ -207,8 +303,39 @@ class PaperSearcher:
             result.score = self.ranker.score(result, use_llm=use_llm)
             if use_llm and not decision.accepted:
                 rejected_results.append(result)
+                self.logger.info(
+                    "paper rejected paper_id=%s score=%.4f reranker=%.4f keyword=%.4f embedding=%.4f llm_confidence=%.4f decision=%s",
+                    paper.id,
+                    result.score,
+                    result.reranker_score,
+                    result.keyword_score,
+                    result.embedding_score,
+                    result.llm_confidence,
+                    result.llm_decision,
+                )
             elif result.score >= request.threshold:
                 results.append(result)
+                self.logger.info(
+                    "paper accepted paper_id=%s score=%.4f reranker=%.4f keyword=%.4f embedding=%.4f llm_confidence=%.4f decision=%s",
+                    paper.id,
+                    result.score,
+                    result.reranker_score,
+                    result.keyword_score,
+                    result.embedding_score,
+                    result.llm_confidence,
+                    result.llm_decision,
+                )
+            else:
+                self.logger.info(
+                    "paper below threshold paper_id=%s score=%.4f threshold=%.4f reranker=%.4f keyword=%.4f embedding=%.4f decision=%s",
+                    paper.id,
+                    result.score,
+                    request.threshold,
+                    result.reranker_score,
+                    result.keyword_score,
+                    result.embedding_score,
+                    result.llm_decision,
+                )
             if _should_report(idx, len(validation_inputs)):
                 _emit(
                     progress_callback,
@@ -223,6 +350,17 @@ class PaperSearcher:
         results.sort(key=lambda item: item.score, reverse=True)
         rejected_results.sort(key=lambda item: item.score, reverse=True)
         final_results = results[: max(1, request.top_k)]
+        self.logger.info(
+            "search complete query=%r candidates=%d validation_inputs=%d accepted=%d rejected=%d returned=%d top_k=%d elapsed_ms=%d",
+            _truncate(request.query, 300),
+            len(candidates),
+            len(validation_inputs),
+            len(results),
+            len(rejected_results),
+            len(final_results),
+            request.top_k,
+            int((perf_counter() - started) * 1000),
+        )
         _emit(
             progress_callback,
             stage="complete",
@@ -289,3 +427,10 @@ def _should_report(current: int, total: int) -> bool:
     if total <= 0:
         return True
     return current == total or current == 1 or current % 10 == 0
+
+
+def _truncate(value: str, limit: int) -> str:
+    text = value.replace("\n", "\\n")
+    if len(text) <= limit:
+        return text
+    return text[: limit - 3] + "..."

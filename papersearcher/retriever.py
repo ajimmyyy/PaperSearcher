@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import logging
 import math
 import re
 
@@ -22,6 +23,7 @@ class Retriever:
 
     def __init__(self, parser: QueryParser | None = None):
         self.parser = parser or QueryParser()
+        self.logger = logging.getLogger(__name__)
 
     def retrieve(
         self,
@@ -31,20 +33,40 @@ class Retriever:
     ) -> list[Candidate]:
         parsed = parsed or self.parser.parse(request.query)
         candidates = []
+        metadata_dropped = 0
+        abstract_dropped = 0
+        hard_query_dropped = 0
+        keyword_dropped = 0
         for paper in papers:
             if not self._metadata_match(paper, request):
+                metadata_dropped += 1
                 continue
             if request.require_abstract and not paper.has_abstract:
+                abstract_dropped += 1
                 continue
             if not self._hard_match(paper, parsed):
+                hard_query_dropped += 1
                 continue
             score = self._keyword_score(paper, parsed)
             if score <= 0 and parsed.retrieval_terms:
+                keyword_dropped += 1
                 continue
             candidates.append(Candidate(paper=paper, keyword_score=score))
 
         candidates.sort(key=lambda item: item.keyword_score, reverse=True)
-        return candidates[: max(1, request.candidate_k)]
+        kept = candidates[: max(1, request.candidate_k)]
+        self.logger.info(
+            "retriever complete total=%d kept_before_cut=%d kept=%d metadata_dropped=%d abstract_dropped=%d hard_query_dropped=%d keyword_dropped=%d candidate_k=%d",
+            len(papers),
+            len(candidates),
+            len(kept),
+            metadata_dropped,
+            abstract_dropped,
+            hard_query_dropped,
+            keyword_dropped,
+            request.candidate_k,
+        )
+        return kept
 
     def _metadata_match(self, paper: PaperRecord, request: SearchRequest) -> bool:
         if request.conferences:

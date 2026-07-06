@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from time import perf_counter
 
 from .defaults import DEFAULT_RERANKER_MODEL
 from .models import PaperRecord
@@ -21,6 +22,7 @@ class OllamaReranker:
         self._cache: dict[tuple[str, str], float] = {}
 
     def clear_cache(self) -> None:
+        self.logger.info("reranker cache cleared model=%s entries=%d", self.model_name, len(self._cache))
         self._cache.clear()
 
     def score(self, query: str, paper: PaperRecord) -> float:
@@ -28,27 +30,55 @@ class OllamaReranker:
         key = (query, paper.id)
         cached = self._cache.get(key)
         if cached is not None:
+            self.logger.debug(
+                "reranker cache hit model=%s paper_id=%s score=%.4f",
+                self.model_name,
+                paper.id,
+                cached,
+            )
             return cached
 
+        started = perf_counter()
+        payload = {
+            "query": query,
+            "title": paper.title,
+            "venue": " ".join(
+                part
+                for part in [paper.conference, str(paper.year or "")]
+                if part
+            ),
+            "area": paper.area or "",
+            "keywords": ", ".join(paper.keywords),
+            "summary": paper.summary_for_llm(max_chars=1600),
+        }
+        self.logger.info(
+            "reranker request model=%s paper_id=%s title=%r query=%r summary_chars=%d",
+            self.model_name,
+            paper.id,
+            _truncate(paper.title, 120),
+            _truncate(query, 160),
+            len(payload["summary"]),
+        )
         try:
             chain = self._ensure_chain()
-            raw = chain.invoke(
-                {
-                    "query": query,
-                    "title": paper.title,
-                    "venue": " ".join(
-                        part
-                        for part in [paper.conference, str(paper.year or "")]
-                        if part
-                    ),
-                    "area": paper.area or "",
-                    "keywords": ", ".join(paper.keywords),
-                    "summary": paper.summary_for_llm(max_chars=1600),
-                }
-            )
+            raw = chain.invoke(payload)
             score = _parse_score(str(raw))
+            self.logger.info(
+                "reranker response model=%s paper_id=%s score=%.4f elapsed_ms=%d raw=%r",
+                self.model_name,
+                paper.id,
+                score,
+                int((perf_counter() - started) * 1000),
+                _truncate(str(raw), 500),
+            )
         except Exception as exc:
-            self.logger.warning("Reranker score failed for %s: %s", paper.title, exc)
+            self.logger.exception(
+                "reranker error model=%s paper_id=%s title=%r elapsed_ms=%d",
+                self.model_name,
+                paper.id,
+                _truncate(paper.title, 120),
+                int((perf_counter() - started) * 1000),
+            )
             score = 0.0
 
         self._cache[key] = score
@@ -125,3 +155,10 @@ def _extract_json(text: str) -> str | None:
 
 def _clamp_score(value: float) -> float:
     return max(0.0, min(1.0, value))
+
+
+def _truncate(value: str, limit: int) -> str:
+    text = value.replace("\n", "\\n")
+    if len(text) <= limit:
+        return text
+    return text[: limit - 3] + "..."
