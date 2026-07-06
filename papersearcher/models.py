@@ -115,3 +115,4 @@ class SearchResponse:
     total_papers: int
     candidates: int
     results: list[SearchResult]
+    rejected_results: list[SearchResult] = field(default_factory=list)

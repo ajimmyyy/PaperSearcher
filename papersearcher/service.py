@@ -163,6 +163,7 @@ class PaperSearcher:
         llm_limit = max(1, request.llm_filter_k) if use_llm else len(ranked_inputs)
         validation_inputs = ranked_inputs[:llm_limit]
         results: list[SearchResult] = []
+        rejected_results: list[SearchResult] = []
 
         for idx, item in enumerate(validation_inputs, start=1):
             candidate = item["candidate"]
@@ -172,9 +173,6 @@ class PaperSearcher:
                 if use_llm
                 else LlmDecision(decision="SKIPPED", confidence=0.0)
             )
-
-            if use_llm and not decision.accepted:
-                continue
 
             result = SearchResult(
                 paper=paper,
@@ -188,7 +186,9 @@ class PaperSearcher:
                 matched_concepts=decision.matched_concepts,
             )
             result.score = self.ranker.score(result, use_llm=use_llm)
-            if result.score >= request.threshold:
+            if use_llm and not decision.accepted:
+                rejected_results.append(result)
+            elif result.score >= request.threshold:
                 results.append(result)
             if _should_report(idx, len(validation_inputs)):
                 _emit(
@@ -202,6 +202,7 @@ class PaperSearcher:
                 )
 
         results.sort(key=lambda item: item.score, reverse=True)
+        rejected_results.sort(key=lambda item: item.score, reverse=True)
         final_results = results[: max(1, request.top_k)]
         _emit(
             progress_callback,
@@ -218,6 +219,7 @@ class PaperSearcher:
             total_papers=len(self.index.papers),
             candidates=len(candidates),
             results=final_results,
+            rejected_results=rejected_results,
         )
 
     def explain(self, paper_id: str, query: str) -> LlmDecision:
