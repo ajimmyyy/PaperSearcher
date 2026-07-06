@@ -1,0 +1,137 @@
+flowchart TD
+    A["Streamlit UI"] --> B["Build SearchRequest"]
+
+    B --> B1["query"]
+    B --> B2["conferences / years / areas"]
+    B --> B3["candidate_k"]
+    B --> B4["rerank_k"]
+    B --> B5["llm_filter_k"]
+    B --> B6["top_k"]
+    B --> B7["require_abstract"]
+    B --> B8["use_llm"]
+    B --> B9["threshold = 0.0 in service<br/>Streamlit currently hard-codes this"]
+
+    A --> A1["UI threshold slider"]
+    A1 -.-> Z2["visible_results"]
+
+    B --> C["PaperSearcher.search"]
+
+    C --> D{"Corpus loaded?"}
+    D -->|No| D1["load_corpus / load_records"]
+    D1 --> E["QueryParser.parse"]
+    D -->|Yes| E
+
+    E --> E1["soft_terms<br/>regular query tokens"]
+    E --> E2["positive_terms<br/>+term must exist"]
+    E --> E3["negative_terms<br/>-term must not exist"]
+    E --> E4["positive_groups<br/>[A, B] requires at least one match"]
+    E --> E5["negative_groups<br/>-[A, B] rejects if any term matches"]
+
+    E --> F["Retriever.retrieve<br/>scan every PaperRecord"]
+
+    F --> G{"metadata match?"}
+    G -->|conferences set| G1["conference lowercase substring match"]
+    G -->|years set| G2["paper.year exact match"]
+    G -->|areas set| G3["area exact or substring match"]
+    G -->|metadata mismatch| X1["drop"]
+    G -->|no metadata filters| H{"require_abstract?"}
+    G1 --> H
+    G2 --> H
+    G3 --> H
+
+    H -->|Yes and no abstract| X2["drop"]
+    H -->|No, or has abstract| I{"hard query match?"}
+
+    I -->|negative term/group matched| X3["drop"]
+    I -->|missing +term| X4["drop"]
+    I -->|no positive group term matched| X5["drop"]
+    I -->|pass| J["Compute keyword_score"]
+
+    J --> J1["title match: 4.0"]
+    J --> J2["keywords match: 3.0"]
+    J --> J3["tags / area match: 2.0"]
+    J --> J4["abstract match: 1.0"]
+    J1 --> K["Apply coverage weight<br/>score * (0.4 + 0.6 * coverage)"]
+    J2 --> K
+    J3 --> K
+    J4 --> K
+
+    K --> L{"score <= 0<br/>and retrieval_terms exist?"}
+    L -->|Yes| X6["drop"]
+    L -->|No| M["add to candidates"]
+
+    M --> N["Sort by keyword_score descending"]
+    N --> O["Cut to candidate_k"]
+
+    O --> P["Compute embedding_score for each candidate"]
+    P --> P1{"use_embeddings?"}
+    P1 -->|No| P2["embedding_raw = 0"]
+    P1 -->|Yes| P3{"embedding_mode"}
+    P3 -->|compact| P4["query vs<br/>title + keywords + area + abstract"]
+    P3 -->|field-aware| P5["query vs weighted fields<br/>title 0.40<br/>keywords 0.35<br/>abstract 0.20<br/>note 0.05"]
+    P2 --> Q["Normalize scores"]
+    P4 --> Q
+    P5 --> Q
+
+    Q --> Q1["keyword_score<br/>log normalize by max keyword"]
+    Q --> Q2["embedding_score<br/>per-query min-max normalize"]
+    Q1 --> R{"use_reranker?"}
+    Q2 --> R
+
+    R -->|Yes| R1["reranker_score =<br/>Ollama reranker model score"]
+    R -->|No| R2["reranker_score = keyword_score"]
+
+    R1 --> S["Sort by reranker_score descending"]
+    R2 --> S
+
+    S --> T{"use_reranker?"}
+    T -->|Yes| T1["Cut to rerank_k"]
+    T -->|No| T2["Keep all ranked_inputs"]
+
+    T1 --> U{"use_llm?"}
+    T2 --> U
+
+    U -->|Yes| U1{"OllamaFilter.is_available?"}
+    U1 -->|No| U2["fallback<br/>use_llm = false"]
+    U1 -->|Yes| V["validation_inputs =<br/>top llm_filter_k ranked inputs"]
+    U -->|No| V2["validation_inputs =<br/>all ranked_inputs"]
+    U2 --> V2
+
+    V --> W["OllamaFilter.judge"]
+    W --> W1{"decision accepted?"}
+    W1 -->|NO| W2["add to rejected_results"]
+    W1 -->|YES| Y["Create SearchResult<br/>compute final score"]
+    V2 --> Y
+
+    Y --> Y1{"use_llm?"}
+    Y1 -->|Yes| Y2["score =<br/>0.55 reranker_score<br/>+ 0.25 llm_confidence<br/>+ 0.20 keyword_score"]
+    Y1 -->|No| Y3["score =<br/>0.70 reranker_score<br/>+ 0.30 keyword_score"]
+
+    Y2 --> Y4{"score >= request.threshold?"}
+    Y3 --> Y4
+
+    Y4 -->|No| X7["drop"]
+    Y4 -->|Yes| Z["add to results"]
+
+    Z --> Z1["Sort by final score descending"]
+    Z1 --> Z3["Cut to top_k"]
+    Z3 --> Z4["SearchResponse.results"]
+    W2 --> Z6["SearchResponse.rejected_results"]
+
+    Z4 --> Z2["Streamlit render_results"]
+    Z2 --> Z5["visible_results =<br/>result.score >= UI threshold"]
+    Z5 --> Z7["Display / JSON export / CSV export"]
+
+    subgraph P0["Parameter impact map"]
+        CAND["candidate_k<br/>limits keyword-stage candidates"]
+        RERANK["rerank_k<br/>limits post-rerank candidates"]
+        LLMK["llm_filter_k<br/>limits papers sent to Ollama"]
+        TOPK["top_k<br/>limits service results"]
+        THRESH["UI threshold<br/>currently only filters display/export"]
+    end
+
+    CAND -.-> O
+    RERANK -.-> T1
+    LLMK -.-> V
+    TOPK -.-> Z3
+    THRESH -.-> Z5

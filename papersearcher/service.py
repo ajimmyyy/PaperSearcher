@@ -19,6 +19,7 @@ from .models import (
 from .ollama_filter import LlmDecision, OllamaFilter
 from .query_parser import QueryParser
 from .ranker import Ranker
+from .reranker import OllamaReranker
 from .retriever import Retriever, normalize_score
 
 ProgressCallback = Callable[[dict[str, object]], None]
@@ -40,6 +41,9 @@ class PaperSearcher:
         self.parser = QueryParser()
         self.retriever = Retriever(self.parser)
         self.ranker = Ranker()
+        self.reranker = (
+            OllamaReranker(reranker_model_name) if reranker_model_name else None
+        )
         embedder = (
             OllamaEmbeddingProvider(embed_model_name)
             if use_embeddings and embed_model_name
@@ -55,12 +59,16 @@ class PaperSearcher:
         source = MarkdownPaperSource(source_config)
         papers, stats = source.load()
         self.index.load(papers)
+        if self.reranker is not None:
+            self.reranker.clear_cache()
         self.stats = stats
         return stats
 
     def load_records(self, papers: list[PaperRecord], stats: CorpusStats) -> None:
         """Load an already parsed corpus into this searcher."""
         self.index.load(papers)
+        if self.reranker is not None:
+            self.reranker.clear_cache()
         self.stats = stats
 
     def search(
@@ -117,10 +125,11 @@ class PaperSearcher:
         ranked_inputs = []
         for idx, (candidate, embedding_raw, keyword_score) in enumerate(scored_candidates):
             embedding_score = embedding_norms[idx]
-            reranker_score = (
-                0.75 * embedding_score + 0.25 * keyword_score
-                if request.use_reranker
-                else keyword_score
+            reranker_score = self._reranker_score(
+                request.query,
+                candidate.paper,
+                keyword_score,
+                request.use_reranker,
             )
             ranked_inputs.append(
                 {
@@ -131,6 +140,16 @@ class PaperSearcher:
                     "reranker_score": reranker_score,
                 }
             )
+            if request.use_reranker and _should_report(idx, total_candidates):
+                _emit(
+                    progress_callback,
+                    stage="rerank",
+                    message="Reranker ??摰?",
+                    current=idx,
+                    total=total_candidates,
+                    kept=len(ranked_inputs),
+                    percent=0.55 + 0.05 * _ratio(idx, total_candidates),
+                )
 
         ranked_inputs.sort(key=lambda item: item["reranker_score"], reverse=True)
         before_rerank_cut = len(ranked_inputs)
@@ -221,6 +240,20 @@ class PaperSearcher:
             results=final_results,
             rejected_results=rejected_results,
         )
+
+    def _reranker_score(
+        self,
+        query: str,
+        paper: PaperRecord,
+        keyword_score: float,
+        use_reranker: bool,
+    ) -> float:
+        if not use_reranker or self.reranker is None:
+            return keyword_score
+        score = self.reranker.score(query, paper)
+        if score <= 0:
+            return keyword_score
+        return score
 
     def explain(self, paper_id: str, query: str) -> LlmDecision:
         """Run an LLM explanation for one loaded paper."""

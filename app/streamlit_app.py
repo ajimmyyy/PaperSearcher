@@ -184,7 +184,7 @@ def render_sidebar() -> dict:
         reranker_model_name = st.text_input(
             "Reranker 模型",
             value=DEFAULT_RERANKER_MODEL,
-            help="用於未來或已接入的 reranker 階段；目前可保留預設值以維持設定一致。",
+            help="用於 Reranker 階段的 Ollama 模型，會對候選論文逐篇輸出 0 到 1 的相關性分數。",
         )
         use_embeddings = st.checkbox(
             "使用 embedding 分數",
