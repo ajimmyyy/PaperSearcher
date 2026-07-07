@@ -544,7 +544,7 @@ def render_progress_history(
         current = int(event.get("current", 0) or 0)
         total = int(event.get("total", 0) or 0)
         kept = int(event.get("kept", 0) or 0)
-        message = html.escape(str(event.get("message", "")))
+        message = html.escape(_progress_message(stage, event))
         color = "inherit" if stage == current_stage else "#8a8a8a"
         weight = "600" if stage == current_stage else "400"
         rows.append(
@@ -570,6 +570,28 @@ def _progress_stage_label(stage: str) -> str:
         "complete": "完成",
     }
     return labels.get(stage, stage or "-")
+
+
+def _progress_message(stage: str, event: dict[str, object]) -> str:
+    message = str(event.get("message", "") or "").strip()
+    if message and not _looks_mojibake(message):
+        return message
+    defaults = {
+        "start": "開始解析查詢",
+        "retrieval": "第一階段召回完成",
+        "scoring": "正在計算候選分數",
+        "rerank": "Reranker 正在重排候選論文",
+        "llm_unavailable": "Ollama 不可用，改用 retrieval-only",
+        "llm_validation": "正在進行 LLM 驗證",
+        "final_filter": "正在套用分數門檻",
+        "complete": "搜尋完成",
+    }
+    return defaults.get(stage, message)
+
+
+def _looks_mojibake(text: str) -> bool:
+    markers = ("�", "", "", "", "摰", "蝚", "甇", "嚗", "銝")
+    return any(marker in text for marker in markers)
 
 
 def available_years(conferences: list[str]) -> list[int]:

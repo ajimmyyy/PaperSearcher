@@ -226,7 +226,7 @@ class PaperSearcher:
                 _emit(
                     progress_callback,
                     stage="rerank",
-                    message="Reranker ??摰?",
+                    message="Reranker 正在重排候選論文",
                     current=idx,
                     total=total_candidates,
                     kept=len(ranked_inputs),

@@ -104,7 +104,7 @@ Score how relevant the paper is to the user's research need.
 Rules:
 - Use semantic relevance, not only exact keyword overlap.
 - Respect explicit must-have and must-not constraints in the query.
-- Return only compact JSON: {"score": number}
+- Return only compact JSON: {{"score": number}}
 - The score must be between 0.0 and 1.0.
 """
         prompt = ChatPromptTemplate.from_messages(
