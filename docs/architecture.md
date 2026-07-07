@@ -24,7 +24,7 @@
 
 1. App 收集需求、年份、會議、數量上限、是否需要 abstract。
 2. PaperSearcher 將需求解析成 structured intent。
-3. Retriever 先用 metadata、keyword、embedding 找出候選論文。
+3. Retriever 用原始 query 與 LLM 產生的少數搜尋面向共同找出候選論文。
 4. Ollama reranker 判斷每篇論文是否符合需求。
 5. App 顯示排序結果、符合理由、排除理由與 paper link。
 
@@ -53,8 +53,8 @@
 
 系統行為：
 
-1. Intent extractor 擴展相關概念：chart reasoning、document VQA、GUI agent、tool use、multi-step reasoning。
-2. Retriever 用擴展查詢產生候選。
+1. Intent extractor 產生少數搜尋面向：chart reasoning、document VQA、GUI agent、tool use、multi-step reasoning。
+2. Retriever 同時用原始 query 與這些面向查詢產生候選。
 3. Ollama 對候選進行保守判斷。
 4. 結果標示命中的概念群，而不是只顯示 keyword match。
 
@@ -139,10 +139,10 @@ class PaperSearcher:
 
 核心子模組：
 
-- `QueryParser`: 將自然語言與 `+/-/[A,B]` 語法轉成 structured intent。
+- `QueryParser`: 將自然語言與 `+/-/[A,B]` 語法轉成 structured intent，並保留原始 query 作為最高權重召回訊號。
 - `DataSource`: 讀取論文資料，例如 `plugins/docs` Markdown、外部 paper list、arXiv metadata。
 - `IndexStore`: 管理 metadata index、embedding cache、全文/摘要欄位。
-- `Retriever`: 用 keyword、metadata、embedding 做第一階段召回。
+- `Retriever`: 用原始 query、少數 LLM 搜尋面向、keyword、metadata、embedding 做第一階段召回，合併並去重候選。
 - `Reranker`: 對 Retriever 召回的候選做第二階段重排，可使用 embedding cosine 或真正的 cross-encoder reranker。
 - `OllamaFilter`: 使用本地 LLM 對 reranker top-N 做最終語意驗證與理由生成。
 - `Ranker`: 結合 retriever score、reranker score、LLM confidence、metadata boost 排序。
@@ -216,7 +216,7 @@ class SearchResult:
 
 ### Stage 1: Query understanding
 
-Ollama 將使用者描述轉成 structured intent：
+Ollama 將使用者描述轉成 structured intent。這一階段不取代原始 query，而是補出少數可控的搜尋面向，讓模糊需求能有較高 recall：
 
 ```json
 {
@@ -227,23 +227,37 @@ Ollama 將使用者描述轉成 structured intent：
     ["RAG", "retrieval augmented generation", "retrieval enhanced generation"],
     ["long-context", "long document", "extended context"]
   ],
+  "search_aspects": [
+    {
+      "name": "retrieval-augmented reasoning",
+      "query": "retrieval augmented generation reasoning long-context LLM",
+      "keywords": ["RAG", "reasoning", "long-context"],
+      "weight": 0.9
+    },
+    {
+      "name": "long-document question answering",
+      "query": "long document QA retrieval enhanced generation",
+      "keywords": ["long document", "QA", "retrieval enhanced generation"],
+      "weight": 0.7
+    }
+  ],
   "preferred_venues": ["ACL", "ICLR", "NeurIPS"],
   "preferred_years": [2025, 2026]
 }
 ```
 
-MVP 可先用 rule-based parser 加上現有 prompt，後續再要求 Ollama 輸出 JSON。
+MVP 可先用 rule-based parser 加上現有 prompt，後續再要求 Ollama 輸出 JSON。搜尋面向建議限制在 3-6 個，避免擴展太散；原始 query 永遠保留，且權重高於 LLM 產生的面向。
 
 ### Stage 2: Candidate retrieval
 
-使用便宜方法先召回候選：
+使用便宜方法先召回候選。召回輸入由原始 query 與少數搜尋面向組成：
 
 - metadata filter: conference、year、area。
 - keyword match: title、keywords、tags。
-- embedding similarity: query vs title + keywords + abstract/note。
+- embedding similarity: original query / aspect query vs title + keywords + abstract/note。
 - optional BM25/full-text: 對 note text 或 abstract 建索引。
 
-輸出 top `candidate_k` 篇候選，交給 reranker。這一層應盡量便宜、可 cache，目標是高 recall，而不是最終精準排序。
+每個 retrieval query 都可產生一批候選，之後依 paper id 合併去重，保留最佳召回分數或加權融合分數，再輸出 top `candidate_k` 篇候選交給 reranker。這一層應盡量便宜、可 cache，目標是高 recall，而不是最終精準排序。
 
 ### Stage 3: Reranking
 
@@ -349,7 +363,7 @@ LLM confidence 的建議處理：
 
 建議至少使用兩類模型：
 
-- LLM model: 負責 intent extraction、semantic filtering、reason generation。
+- LLM model: 負責 intent extraction、少數搜尋面向產生、semantic filtering、reason generation。
 - Embedding model: 負責向量召回與相似度排序。
 - Reranker model: 負責對 Retriever 候選重排。MVP 可先用 embedding cosine；進階版可接 bge-reranker、jina-reranker、qwen reranker 等 cross-encoder 類模型。
 
@@ -464,7 +478,7 @@ docs/
 1. 定義 `PaperRecord`、`SearchRequest`、`SearchResult`。
 2. 實作 `MarkdownSource`，從 `plugins/docs` 解析論文筆記。
 3. 實作 embedding cache，避免重複呼叫 Ollama。
-4. 實作 `Retriever`，先用 metadata + embedding top-K。
+4. 實作 `Retriever`，先用 metadata + 原始 query/aspect query 的 embedding top-K，並合併去重候選。
 5. 實作 `Reranker`，先支援 embedding rerank，後續可接 cross-encoder reranker。
 6. 實作 `OllamaFilter`，只對 reranker top-N 回傳 JSON decision/confidence/reason。
 7. 實作 `PaperSearcher.search()` 統一流程。
@@ -505,7 +519,7 @@ docs/
 
 對策：
 
-- 先做 intent extraction。
+- 先做 intent extraction 與少數搜尋面向產生。
 - 顯示「系統理解的條件」讓使用者確認。
 - 支援 concept group 與 must/must-not 條件。
 

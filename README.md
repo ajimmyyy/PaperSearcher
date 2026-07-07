@@ -5,8 +5,13 @@ Ollama-driven local paper searcher.
 Pipeline:
 
 ```text
-Retriever -> Reranker -> optional Ollama validation/explanation -> Ranker
+Query understanding -> Retriever -> Reranker -> optional Ollama validation/explanation -> Ranker
 ```
+
+Query understanding keeps the original user query and may ask the LLM to
+generate a small set of search aspects, issues, and keywords. Retriever uses
+both the original query and those aspect queries for the first-pass candidate
+recall, then merges and de-duplicates results before reranking.
 
 The reranker stage is the preferred Stage 3 path. Ollama should only validate
 or explain the reranker top results when precision or readable reasoning is

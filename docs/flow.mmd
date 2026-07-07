@@ -27,7 +27,13 @@ flowchart TD
     E --> E4["positive_groups<br/>[A, B] requires at least one match"]
     E --> E5["negative_groups<br/>-[A, B] rejects if any term matches"]
 
-    E --> F["Retriever.retrieve<br/>scan every PaperRecord"]
+    E --> EA{"LLM query expansion enabled?"}
+    EA -->|Yes| EB["Generate few search aspects<br/>issues / facets / keywords"]
+    EA -->|No| EC["Use original query only"]
+    EB --> ED["retrieval_queries =<br/>original query + aspect queries"]
+    EC --> ED
+
+    ED --> F["Retriever.retrieve<br/>run first-pass recall for each retrieval query"]
 
     F --> G{"metadata match?"}
     G -->|conferences set| G1["conference lowercase substring match"]
@@ -60,15 +66,16 @@ flowchart TD
     L -->|Yes| X6["drop"]
     L -->|No| M["add to candidates"]
 
-    M --> N["Sort by keyword_score descending"]
-    N --> O["Cut to candidate_k"]
+    M --> N["Merge candidates<br/>deduplicate by paper id<br/>keep best or blended recall score"]
+    N --> N1["Sort by keyword_score descending"]
+    N1 --> O["Cut to candidate_k"]
 
     O --> P["Compute embedding_score for each candidate"]
     P --> P1{"use_embeddings?"}
     P1 -->|No| P2["embedding_raw = 0"]
     P1 -->|Yes| P3{"embedding_mode"}
-    P3 -->|compact| P4["query vs<br/>title + keywords + area + abstract"]
-    P3 -->|field-aware| P5["query vs weighted fields<br/>title 0.40<br/>keywords 0.35<br/>abstract 0.20<br/>note 0.05"]
+    P3 -->|compact| P4["best retrieval query vs<br/>title + keywords + area + abstract"]
+    P3 -->|field-aware| P5["best retrieval query vs weighted fields<br/>title 0.40<br/>keywords 0.35<br/>abstract 0.20<br/>note 0.05"]
     P2 --> Q["Normalize scores"]
     P4 --> Q
     P5 --> Q
