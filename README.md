@@ -50,6 +50,7 @@ response = searcher.search(
         rerank_k=80,
         llm_filter_k=20,
         top_k=10,
+        use_query_expansion=True,
     )
 )
 

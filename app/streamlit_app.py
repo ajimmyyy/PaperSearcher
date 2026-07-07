@@ -205,6 +205,19 @@ def render_sidebar() -> dict:
 
         st.divider()
         st.header("搜尋設定")
+        use_query_expansion = st.checkbox(
+            "Use LLM search aspects",
+            value=True,
+            help="Generate a few focused retrieval aspects. The original query is always kept with the highest weight.",
+        )
+        query_expansion_k = st.slider(
+            "Search aspects",
+            0,
+            6,
+            4,
+            step=1,
+            help="Maximum number of LLM-generated aspects used during first-pass retrieval.",
+        )
         candidate_k = st.slider(
             "初始候選數",
             20,
@@ -270,6 +283,8 @@ def render_sidebar() -> dict:
         "use_embeddings": use_embeddings,
         "embedding_mode": embedding_mode,
         "use_llm": use_llm,
+        "use_query_expansion": use_query_expansion,
+        "query_expansion_k": query_expansion_k,
         "candidate_k": candidate_k,
         "rerank_k": rerank_k,
         "llm_filter_k": llm_filter_k,
@@ -401,12 +416,15 @@ def render_search_form(stats, settings: dict) -> SearchRequest | None:
         threshold=0.0,
         require_abstract=settings["require_abstract"],
         use_llm=settings["use_llm"],
+        use_query_expansion=settings["use_query_expansion"],
+        query_expansion_k=settings["query_expansion_k"],
     )
 
 
 def render_results(response: SearchResponse, threshold: float) -> None:
     visible_results = [result for result in response.results if result.score >= threshold]
     rejected_results = getattr(response, "rejected_results", [])
+    render_search_aspects(response)
 
     st.subheader(f"搜尋結果：{len(visible_results)} / {len(response.results)}")
     st.caption(
@@ -451,6 +469,18 @@ def render_results(response: SearchResponse, threshold: float) -> None:
             )
 
     render_rejected_results(response, rejected_results)
+
+
+def render_search_aspects(response: SearchResponse) -> None:
+    aspects = getattr(response, "search_aspects", [])
+    if not aspects:
+        return
+    with st.expander("LLM search aspects", expanded=False):
+        for aspect in aspects:
+            keywords = ", ".join(aspect.keywords)
+            suffix = f" | {keywords}" if keywords else ""
+            st.caption(f"{aspect.name} ({aspect.weight:.2f})")
+            st.code(f"{aspect.query}{suffix}", language="text")
 
 
 def render_rejected_results(
@@ -628,6 +658,7 @@ def format_category_label(value: str) -> str:
 def _response_to_dict(response: SearchResponse, results: list[SearchResult]) -> dict:
     return {
         "query": response.query,
+        "search_aspects": [asdict(aspect) for aspect in getattr(response, "search_aspects", [])],
         "total_papers": response.total_papers,
         "candidates": response.candidates,
         "results": [asdict(result) for result in results],

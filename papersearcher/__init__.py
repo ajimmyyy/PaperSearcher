@@ -4,6 +4,7 @@ from .defaults import DEFAULT_EMBED_MODEL, DEFAULT_LLM_MODEL, DEFAULT_RERANKER_M
 from .models import (
     CorpusStats,
     PaperRecord,
+    SearchAspect,
     SearchRequest,
     SearchResponse,
     SearchResult,
@@ -19,6 +20,7 @@ __all__ = [
     "PaperRecord",
     "PaperSearcher",
     "SearchRequest",
+    "SearchAspect",
     "SearchResponse",
     "SearchResult",
     "SourceConfig",

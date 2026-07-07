@@ -186,6 +186,8 @@ class SearchRequest:
     explain: bool = True
     use_reranker: bool = True
     use_llm: bool = True
+    use_query_expansion: bool = False
+    query_expansion_k: int = 4
 ```
 
 ### SearchResult

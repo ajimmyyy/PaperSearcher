@@ -13,16 +13,18 @@ from .index_store import IndexStore, OllamaEmbeddingProvider
 from .models import (
     CorpusStats,
     PaperRecord,
+    SearchAspect,
     SearchRequest,
     SearchResponse,
     SearchResult,
     SourceConfig,
 )
 from .ollama_filter import LlmDecision, OllamaFilter
+from .query_expander import OllamaQueryExpander
 from .query_parser import QueryParser
 from .ranker import Ranker
 from .reranker import OllamaReranker
-from .retriever import Retriever, normalize_score
+from .retriever import Candidate, Retriever, normalize_score
 
 ProgressCallback = Callable[[dict[str, object]], None]
 
@@ -62,6 +64,7 @@ class PaperSearcher:
         )
         self.index = IndexStore(embedder=embedder, embedding_mode=embedding_mode)
         self.ollama_filter = OllamaFilter(model_name=llm_model_name)
+        self.query_expander = OllamaQueryExpander(model_name=llm_model_name)
         self.stats = CorpusStats(total_papers=0, source="")
 
     def load_corpus(self, source_config: SourceConfig | None = None) -> CorpusStats:
@@ -123,7 +126,7 @@ class PaperSearcher:
             self.load_corpus()
 
         self.logger.info(
-            "search start query=%r total_papers=%d conferences=%s years=%s areas=%s candidate_k=%d rerank_k=%d llm_filter_k=%d top_k=%d threshold=%.4f require_abstract=%s use_reranker=%s use_llm=%s",
+            "search start query=%r total_papers=%d conferences=%s years=%s areas=%s candidate_k=%d rerank_k=%d llm_filter_k=%d top_k=%d threshold=%.4f require_abstract=%s use_reranker=%s use_llm=%s use_query_expansion=%s query_expansion_k=%d",
             _truncate(request.query, 300),
             len(self.index.papers),
             request.conferences,
@@ -137,6 +140,8 @@ class PaperSearcher:
             request.require_abstract,
             request.use_reranker,
             request.use_llm,
+            request.use_query_expansion,
+            request.query_expansion_k,
         )
 
         _emit(
@@ -158,14 +163,55 @@ class PaperSearcher:
             len(parsed.negative_groups),
             len(parsed.retrieval_terms),
         )
-        candidates = self.retriever.retrieve(self.index.papers, request, parsed)
+
+        search_aspects: list[SearchAspect] = []
+        if request.use_query_expansion:
+            _emit(
+                progress_callback,
+                stage="query_expansion",
+                message="Generating search aspects",
+                current=0,
+                total=max(1, request.query_expansion_k),
+                kept=0,
+                percent=0.08,
+            )
+            search_aspects = self.query_expander.expand(
+                request.query,
+                limit=request.query_expansion_k,
+            )
+            _emit(
+                progress_callback,
+                stage="query_expansion",
+                message="Search aspects ready",
+                current=len(search_aspects),
+                total=max(1, request.query_expansion_k),
+                kept=len(search_aspects),
+                percent=0.12,
+            )
+
+        retrieval_queries = _retrieval_queries(request.query, search_aspects)
+        all_candidates: list[Candidate] = []
+        for query_text, query_weight in retrieval_queries:
+            all_candidates.extend(
+                self.retriever.retrieve(
+                    self.index.papers,
+                    request,
+                    parsed,
+                    query_text=query_text,
+                    query_weight=query_weight,
+                )
+            )
+        candidates = _merge_candidates(all_candidates, request.candidate_k)
         max_keyword = max((c.keyword_score for c in candidates), default=0.0)
         self.logger.info(
-            "retrieval complete total_papers=%d candidates=%d candidate_k=%d max_keyword=%.4f",
+            "retrieval complete total_papers=%d retrieval_queries=%d raw_candidates=%d candidates=%d candidate_k=%d max_keyword=%.4f aspects=%d",
             len(self.index.papers),
+            len(retrieval_queries),
+            len(all_candidates),
             len(candidates),
             request.candidate_k,
             max_keyword,
+            len(search_aspects),
         )
         _emit(
             progress_callback,
@@ -180,7 +226,8 @@ class PaperSearcher:
         scored_candidates = []
         total_candidates = len(candidates)
         for idx, candidate in enumerate(candidates, start=1):
-            embedding_raw = self.index.embedding_score(candidate.paper, request.query)
+            embedding_query = candidate.matched_query or request.query
+            embedding_raw = self.index.embedding_score(candidate.paper, embedding_query)
             keyword_score = normalize_score(candidate.keyword_score, max_keyword)
             scored_candidates.append((candidate, embedding_raw, keyword_score))
             if _should_report(idx, total_candidates):
@@ -377,6 +424,7 @@ class PaperSearcher:
             candidates=len(candidates),
             results=final_results,
             rejected_results=rejected_results,
+            search_aspects=search_aspects,
         )
 
     def _reranker_score(
@@ -410,6 +458,41 @@ def _normalize_scores(values: list[float]) -> list[float]:
     if high <= low:
         return [0.0 for _ in values]
     return [(value - low) / (high - low) for value in values]
+
+
+def _retrieval_queries(
+    query: str,
+    aspects: list[SearchAspect],
+) -> list[tuple[str, float]]:
+    queries: list[tuple[str, float]] = [(query.strip(), 1.0)]
+    seen = {query.strip().lower()}
+    for aspect in aspects:
+        aspect_query = aspect.query.strip()
+        if not aspect_query:
+            continue
+        key = aspect_query.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        queries.append((aspect_query, max(0.4, min(0.9, aspect.weight))))
+    return queries
+
+
+def _merge_candidates(candidates: list[Candidate], candidate_k: int) -> list[Candidate]:
+    merged: dict[str, Candidate] = {}
+    for candidate in candidates:
+        current = merged.get(candidate.paper.id)
+        if current is None or candidate.keyword_score > current.keyword_score:
+            merged[candidate.paper.id] = candidate
+            continue
+        if current is not None and candidate.keyword_score > 0:
+            current.keyword_score = max(
+                current.keyword_score,
+                0.85 * current.keyword_score + 0.15 * candidate.keyword_score,
+            )
+    output = list(merged.values())
+    output.sort(key=lambda item: item.keyword_score, reverse=True)
+    return output[: max(1, candidate_k)]
 
 
 def _emit(callback: ProgressCallback | None, **event: object) -> None:

@@ -16,6 +16,8 @@ class Candidate:
     paper: PaperRecord
     keyword_score: float
     embedding_score: float = 0.0
+    matched_query: str = ""
+    query_weight: float = 1.0
 
 
 class Retriever:
@@ -30,8 +32,16 @@ class Retriever:
         papers: list[PaperRecord],
         request: SearchRequest,
         parsed: ParsedQuery | None = None,
+        query_text: str | None = None,
+        query_weight: float = 1.0,
     ) -> list[Candidate]:
-        parsed = parsed or self.parser.parse(request.query)
+        hard_parsed = parsed or self.parser.parse(request.query)
+        retrieval_query = (query_text or request.query).strip()
+        retrieval_parsed = (
+            hard_parsed
+            if retrieval_query == request.query.strip()
+            else self.parser.parse(retrieval_query)
+        )
         candidates = []
         metadata_dropped = 0
         abstract_dropped = 0
@@ -44,19 +54,28 @@ class Retriever:
             if request.require_abstract and not paper.has_abstract:
                 abstract_dropped += 1
                 continue
-            if not self._hard_match(paper, parsed):
+            if not self._hard_match(paper, hard_parsed):
                 hard_query_dropped += 1
                 continue
-            score = self._keyword_score(paper, parsed)
-            if score <= 0 and parsed.retrieval_terms:
+            score = self._keyword_score(paper, retrieval_parsed) * query_weight
+            if score <= 0 and retrieval_parsed.retrieval_terms:
                 keyword_dropped += 1
                 continue
-            candidates.append(Candidate(paper=paper, keyword_score=score))
+            candidates.append(
+                Candidate(
+                    paper=paper,
+                    keyword_score=score,
+                    matched_query=retrieval_query,
+                    query_weight=query_weight,
+                )
+            )
 
         candidates.sort(key=lambda item: item.keyword_score, reverse=True)
         kept = candidates[: max(1, request.candidate_k)]
         self.logger.info(
-            "retriever complete total=%d kept_before_cut=%d kept=%d metadata_dropped=%d abstract_dropped=%d hard_query_dropped=%d keyword_dropped=%d candidate_k=%d",
+            "retriever complete query=%r weight=%.3f total=%d kept_before_cut=%d kept=%d metadata_dropped=%d abstract_dropped=%d hard_query_dropped=%d keyword_dropped=%d candidate_k=%d",
+            _truncate(retrieval_query, 160),
+            query_weight,
             len(papers),
             len(candidates),
             len(kept),
@@ -146,3 +165,10 @@ def normalize_score(value: float, max_value: float) -> float:
     if max_value <= 0:
         return 0.0
     return min(1.0, math.log1p(value) / math.log1p(max_value))
+
+
+def _truncate(value: str, limit: int) -> str:
+    text = value.replace("\n", "\\n")
+    if len(text) <= limit:
+        return text
+    return text[: limit - 3] + "..."

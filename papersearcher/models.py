@@ -74,6 +74,16 @@ class PaperRecord:
 
 
 @dataclass(slots=True)
+class SearchAspect:
+    """LLM-generated retrieval facet used only for first-pass recall."""
+
+    name: str
+    query: str
+    keywords: list[str] = field(default_factory=list)
+    weight: float = 0.7
+
+
+@dataclass(slots=True)
 class SearchRequest:
     """Input to PaperSearcher.search."""
 
@@ -90,6 +100,8 @@ class SearchRequest:
     explain: bool = True
     use_reranker: bool = True
     use_llm: bool = True
+    use_query_expansion: bool = False
+    query_expansion_k: int = 4
 
 
 @dataclass(slots=True)
@@ -116,3 +128,4 @@ class SearchResponse:
     candidates: int
     results: list[SearchResult]
     rejected_results: list[SearchResult] = field(default_factory=list)
+    search_aspects: list[SearchAspect] = field(default_factory=list)
